@@ -18,12 +18,14 @@ import type { SessionID } from "./schema"
 import { SessionRetry } from "./retry"
 import { SessionStatus } from "./status"
 import { SessionSummary } from "./summary"
-import type { Provider } from "@/provider/provider"
+import { Provider } from "@/provider/provider"
 import { Question } from "@/question"
 import { errorMessage } from "@/util/error"
 import { isRecord } from "@/util/record"
 import { EventV2Bridge } from "@/event-v2-bridge"
 import { Database } from "@opencode-ai/core/database/database"
+import { ProviderV2 } from "@opencode-ai/core/provider"
+import { text as runText } from "@/util/process"
 import { Usage, type LLMEvent } from "@opencode-ai/llm"
 
 const DOOM_LOOP_THRESHOLD = 3
@@ -72,6 +74,7 @@ interface ProcessorContext extends Input {
   needsCompaction: boolean
   currentText: SessionV1.TextPart | undefined
   reasoningMap: Record<string, SessionV1.ReasoningPart>
+  producedContent: boolean
 }
 
 type StreamEvent = LLMEvent
@@ -94,6 +97,7 @@ const layer = Layer.effect(
     const image = yield* Image.Service
     const events = yield* EventV2Bridge.Service
     const database = yield* Database.Service
+    const providers = yield* Provider.Service
 
     const create = Effect.fn("SessionProcessor.create")(function* (input: Input) {
       // Pre-capture snapshot before the LLM stream starts. The AI SDK
@@ -111,6 +115,7 @@ const layer = Layer.effect(
         needsCompaction: false,
         currentText: undefined,
         reasoningMap: {},
+        producedContent: false,
       }
       let aborted = false
 
@@ -294,6 +299,7 @@ const layer = Layer.effect(
           case "reasoning-delta":
             // Match dev: silently drop orphan deltas (no preceding reasoning-start).
             if (!(value.id in ctx.reasoningMap)) return
+            if (value.text.length > 0) ctx.producedContent = true
             ctx.reasoningMap[value.id].text += value.text
             if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
             yield* session.updatePartDelta({
@@ -332,6 +338,7 @@ const layer = Layer.effect(
             if (ctx.assistantMessage.summary) {
               throw new Error(`Tool call not allowed while generating summary: ${value.name}`)
             }
+            ctx.producedContent = true
             yield* ensureToolCall(value)
             const input = isRecord(value.input) ? value.input : { value: value.input }
             yield* updateToolCall(value.id, (match) => ({
@@ -419,6 +426,7 @@ const layer = Layer.effect(
           }
 
           case "provider-error":
+            console.warn("provider-error event", { message: value.message, metadata: value.providerMetadata })
             throw new Error(value.message)
 
           case "step-start":
@@ -433,6 +441,12 @@ const layer = Layer.effect(
             return
 
           case "step-finish": {
+            if (value.reason === "error") {
+              console.warn("step-finish with error reason", {
+                usage: value.usage,
+                providerMetadata: value.providerMetadata,
+              })
+            }
             const completedSnapshot = yield* snapshot.track()
             yield* Effect.forEach(Object.keys(ctx.reasoningMap), finishReasoning)
             const usage = Session.getUsage({
@@ -484,6 +498,10 @@ const layer = Layer.effect(
           }
 
           case "text-start":
+            // Any text block — even one that ends up empty — counts as a produced
+            // response for empty-response detection; the Bedrock Mantle failure mode
+            // emits no content blocks at all.
+            ctx.producedContent = true
             ctx.currentText = {
               id: PartID.ascending(),
               messageID: ctx.assistantMessage.id,
@@ -498,6 +516,7 @@ const layer = Layer.effect(
 
           case "text-delta":
             if (!ctx.currentText) return
+            if (value.text.length > 0) ctx.producedContent = true
             ctx.currentText.text += value.text
             if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
             yield* session.updatePartDelta({
@@ -616,7 +635,24 @@ const layer = Layer.effect(
           yield* events.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
           return
         }
+        if (SessionV1.APIError.isInstance(error) && error.data.metadata?.reason === "input_token_quota") {
+          ctx.needsCompaction = true
+          yield* events.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
+          return
+        }
         ctx.assistantMessage.error = error
+        // Surface the error as a visible text part so the user can see what failed
+        const msg = "name" in error && "data" in error
+          ? `⚠️ ${error.name}: ${(error.data as {message?: string}).message ?? JSON.stringify(error.data)}`
+          : `⚠️ Error: ${JSON.stringify(error)}`
+        yield* session.updatePart({
+          id: PartID.ascending(),
+          messageID: ctx.assistantMessage.id,
+          sessionID: ctx.assistantMessage.sessionID,
+          type: "text",
+          text: msg,
+          time: { start: Date.now(), end: Date.now() },
+        })
         yield* events.publish(Session.Event.Error, {
           sessionID: ctx.assistantMessage.sessionID,
           error: ctx.assistantMessage.error,
@@ -639,12 +675,56 @@ const layer = Layer.effect(
             yield* status.set(ctx.sessionID, { type: "busy" })
             const stream = llm.stream(streamInput)
 
-            yield* stream.pipe(
-              Stream.tap((event) => handleEvent(event)),
-              Stream.takeUntil(() => ctx.needsCompaction),
-              Stream.runDrain,
+          yield* stream.pipe(
+            Stream.tap((event) => handleEvent(event)),
+            Stream.takeUntil(() => ctx.needsCompaction),
+            Stream.runDrain,
+          )
+          // Detect empty responses: model said "stop" but produced no content at all.
+          // This is a known failure mode of GPT 5.5 via Bedrock Mantle, where the
+          // model accepts a large context but returns nothing — e.g. when KV cache
+          // times out after switching models mid-session.
+          // Scoped to Bedrock: other providers may legitimately return empty
+          // responses (and test doubles omit usage), which upstream treats as a
+          // clean stop. Requires 0 output tokens AND no produced parts.
+          // Treat as a retryable API error so the retry policy can handle it.
+          if (
+            !ctx.needsCompaction &&
+            !aborted &&
+            input.model.api.npm === "@ai-sdk/amazon-bedrock" &&
+            ctx.assistantMessage.finish === "stop" &&
+            ctx.assistantMessage.tokens.output === 0 &&
+            !ctx.producedContent &&
+            !ctx.assistantMessage.error
+          ) {
+            yield* Effect.fail(
+              new SessionV1.APIError({
+                message: "Model returned empty response (0 output tokens, no content)",
+                statusCode: 902,
+                isRetryable: true,
+              }),
             )
-          }).pipe(
+          }
+          // Detect stream-level errors: AI SDK reported finish reason "error" via
+          // step-finish without throwing an exception. This happens when the API
+          // returns an error condition through the streaming protocol (e.g. context
+          // overflow, server-side timeout) rather than as an HTTP error status.
+          // Treat as retryable so the retry policy (with auth refresh) can handle it.
+          if (
+            !ctx.needsCompaction &&
+            !aborted &&
+            ctx.assistantMessage.finish === "error" &&
+            !ctx.assistantMessage.error
+          ) {
+            yield* Effect.fail(
+              new SessionV1.APIError({
+                message: "Model stream ended with error (finish reason: error)",
+                statusCode: 901,
+                isRetryable: true,
+              }),
+            )
+          }
+        }).pipe(
             Effect.onInterrupt(() =>
               Effect.gen(function* () {
                 aborted = true
@@ -670,6 +750,20 @@ const layer = Layer.effect(
                     next: info.next,
                   })
                 },
+                refreshAuth: Effect.fn("SessionProcessor.refreshAuth")(function* () {
+                  const cfg = yield* config.get()
+                  const cmd = (cfg.provider as Record<string, {options?: {authRefreshCommand?: string}}>)?.[input.model.providerID]?.options?.authRefreshCommand
+                  if (!cmd) return
+                  console.info("refreshAuth", { providerID: input.model.providerID, cmd })
+                  yield* Effect.promise(() =>
+                    runText(["sh", "-c", cmd], { timeout: 30_000 }).catch((e) => {
+                      console.error("refreshAuth failed", { error: errorMessage(e) })
+                      return { stdout: "", code: 1 }
+                    }),
+                  )
+                  // Invalidate cached SDK so the next retry uses the fresh key from auth.json
+                  yield* providers.invalidateAuth(ProviderV2.ID.make(input.model.providerID))
+                }),
               }),
             ),
             Effect.catch(halt),
@@ -712,6 +806,7 @@ export const node = LayerNode.make({
     Image.node,
     EventV2Bridge.node,
     Database.node,
+    Provider.node,
   ],
 })
 
