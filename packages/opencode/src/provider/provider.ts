@@ -33,6 +33,8 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderError } from "./error"
 
 const OPENAI_HEADER_TIMEOUT_DEFAULT = 10_000
+const BEDROCK_MANTLE_HEADER_TIMEOUT_DEFAULT = 120_000
+const BEDROCK_MANTLE_CHUNK_TIMEOUT_DEFAULT = 60_000
 
 function wrapSSE(res: Response, ms: number, ctl: AbortController) {
   if (typeof ms !== "number" || ms <= 0) return res
@@ -1668,6 +1670,11 @@ const layer = Layer.effect(
       try {
         const provider = s.providers[model.providerID]
         const options = { ...provider.options }
+
+        if (model.api.npm === "@ai-sdk/amazon-bedrock/mantle") {
+          options["headerTimeout"] ??= BEDROCK_MANTLE_HEADER_TIMEOUT_DEFAULT
+          options["chunkTimeout"] ??= BEDROCK_MANTLE_CHUNK_TIMEOUT_DEFAULT
+        }
 
         if (
           model.providerID === "google-vertex" &&
