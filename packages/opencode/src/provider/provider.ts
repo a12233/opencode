@@ -1999,7 +1999,16 @@ const layer = Layer.effect(
       console.info("invalidateAuth", { providerID })
     })
 
-    return Service.of({ list, getProvider, getModel, getLanguage, closest, getSmallModel, defaultModel, invalidateAuth })
+    return Service.of({
+      list,
+      getProvider,
+      getModel,
+      getLanguage,
+      closest,
+      getSmallModel,
+      defaultModel,
+      invalidateAuth,
+    })
   }),
 )
 

@@ -642,9 +642,10 @@ const layer = Layer.effect(
         }
         ctx.assistantMessage.error = error
         // Surface the error as a visible text part so the user can see what failed
-        const msg = "name" in error && "data" in error
-          ? `⚠️ ${error.name}: ${(error.data as {message?: string}).message ?? JSON.stringify(error.data)}`
-          : `⚠️ Error: ${JSON.stringify(error)}`
+        const msg =
+          "name" in error && "data" in error
+            ? `⚠️ ${error.name}: ${(error.data as { message?: string }).message ?? JSON.stringify(error.data)}`
+            : `⚠️ Error: ${JSON.stringify(error)}`
         yield* session.updatePart({
           id: PartID.ascending(),
           messageID: ctx.assistantMessage.id,
@@ -675,56 +676,56 @@ const layer = Layer.effect(
             yield* status.set(ctx.sessionID, { type: "busy" })
             const stream = llm.stream(streamInput)
 
-          yield* stream.pipe(
-            Stream.tap((event) => handleEvent(event)),
-            Stream.takeUntil(() => ctx.needsCompaction),
-            Stream.runDrain,
-          )
-          // Detect empty responses: model said "stop" but produced no content at all.
-          // This is a known failure mode of GPT 5.5 via Bedrock Mantle, where the
-          // model accepts a large context but returns nothing — e.g. when KV cache
-          // times out after switching models mid-session.
-          // Scoped to Bedrock: other providers may legitimately return empty
-          // responses (and test doubles omit usage), which upstream treats as a
-          // clean stop. Requires 0 output tokens AND no produced parts.
-          // Treat as a retryable API error so the retry policy can handle it.
-          if (
-            !ctx.needsCompaction &&
-            !aborted &&
-            input.model.api.npm === "@ai-sdk/amazon-bedrock" &&
-            ctx.assistantMessage.finish === "stop" &&
-            ctx.assistantMessage.tokens.output === 0 &&
-            !ctx.producedContent &&
-            !ctx.assistantMessage.error
-          ) {
-            yield* Effect.fail(
-              new SessionV1.APIError({
-                message: "Model returned empty response (0 output tokens, no content)",
-                statusCode: 902,
-                isRetryable: true,
-              }),
+            yield* stream.pipe(
+              Stream.tap((event) => handleEvent(event)),
+              Stream.takeUntil(() => ctx.needsCompaction),
+              Stream.runDrain,
             )
-          }
-          // Detect stream-level errors: AI SDK reported finish reason "error" via
-          // step-finish without throwing an exception. This happens when the API
-          // returns an error condition through the streaming protocol (e.g. context
-          // overflow, server-side timeout) rather than as an HTTP error status.
-          // Treat as retryable so the retry policy (with auth refresh) can handle it.
-          if (
-            !ctx.needsCompaction &&
-            !aborted &&
-            ctx.assistantMessage.finish === "error" &&
-            !ctx.assistantMessage.error
-          ) {
-            yield* Effect.fail(
-              new SessionV1.APIError({
-                message: "Model stream ended with error (finish reason: error)",
-                statusCode: 901,
-                isRetryable: true,
-              }),
-            )
-          }
-        }).pipe(
+            // Detect empty responses: model said "stop" but produced no content at all.
+            // This is a known failure mode of GPT 5.5 via Bedrock Mantle, where the
+            // model accepts a large context but returns nothing — e.g. when KV cache
+            // times out after switching models mid-session.
+            // Scoped to Bedrock: other providers may legitimately return empty
+            // responses (and test doubles omit usage), which upstream treats as a
+            // clean stop. Requires 0 output tokens AND no produced parts.
+            // Treat as a retryable API error so the retry policy can handle it.
+            if (
+              !ctx.needsCompaction &&
+              !aborted &&
+              input.model.api.npm === "@ai-sdk/amazon-bedrock" &&
+              ctx.assistantMessage.finish === "stop" &&
+              ctx.assistantMessage.tokens.output === 0 &&
+              !ctx.producedContent &&
+              !ctx.assistantMessage.error
+            ) {
+              yield* Effect.fail(
+                new SessionV1.APIError({
+                  message: "Model returned empty response (0 output tokens, no content)",
+                  statusCode: 902,
+                  isRetryable: true,
+                }),
+              )
+            }
+            // Detect stream-level errors: AI SDK reported finish reason "error" via
+            // step-finish without throwing an exception. This happens when the API
+            // returns an error condition through the streaming protocol (e.g. context
+            // overflow, server-side timeout) rather than as an HTTP error status.
+            // Treat as retryable so the retry policy (with auth refresh) can handle it.
+            if (
+              !ctx.needsCompaction &&
+              !aborted &&
+              ctx.assistantMessage.finish === "error" &&
+              !ctx.assistantMessage.error
+            ) {
+              yield* Effect.fail(
+                new SessionV1.APIError({
+                  message: "Model stream ended with error (finish reason: error)",
+                  statusCode: 901,
+                  isRetryable: true,
+                }),
+              )
+            }
+          }).pipe(
             Effect.onInterrupt(() =>
               Effect.gen(function* () {
                 aborted = true
@@ -752,7 +753,9 @@ const layer = Layer.effect(
                 },
                 refreshAuth: Effect.fn("SessionProcessor.refreshAuth")(function* () {
                   const cfg = yield* config.get()
-                  const cmd = (cfg.provider as Record<string, {options?: {authRefreshCommand?: string}}>)?.[input.model.providerID]?.options?.authRefreshCommand
+                  const cmd = (cfg.provider as Record<string, { options?: { authRefreshCommand?: string } }>)?.[
+                    input.model.providerID
+                  ]?.options?.authRefreshCommand
                   if (!cmd) return
                   console.info("refreshAuth", { providerID: input.model.providerID, cmd })
                   yield* Effect.promise(() =>

@@ -210,19 +210,35 @@ export function policy<R = never>(opts: {
       const retry = retryable(error, opts.provider)
       if (!retry) return Cause.done(meta.attempt)
       // Cap retries for auth errors — credentials won't self-refresh without a hook
-      if (SessionV1.APIError.isInstance(error) && error.data.statusCode === 401 && meta.attempt >= RETRY_MAX_AUTH_ATTEMPTS) {
+      if (
+        SessionV1.APIError.isInstance(error) &&
+        error.data.statusCode === 401 &&
+        meta.attempt >= RETRY_MAX_AUTH_ATTEMPTS
+      ) {
         return Cause.done(meta.attempt)
       }
-      if (SessionV1.APIError.isInstance(error) && error.data.metadata?.reason === "input_token_quota" && meta.attempt >= RETRY_MAX_INPUT_TOKEN_QUOTA_ATTEMPTS) {
+      if (
+        SessionV1.APIError.isInstance(error) &&
+        error.data.metadata?.reason === "input_token_quota" &&
+        meta.attempt >= RETRY_MAX_INPUT_TOKEN_QUOTA_ATTEMPTS
+      ) {
         return Cause.done(meta.attempt)
       }
       // Cap retries for stream errors (statusCode 901) — transient Mantle rejections,
       // allow more attempts with longer backoff
-      if (SessionV1.APIError.isInstance(error) && error.data.statusCode === STATUS_STREAM_ERROR && meta.attempt >= RETRY_MAX_STREAM_ERROR_ATTEMPTS) {
+      if (
+        SessionV1.APIError.isInstance(error) &&
+        error.data.statusCode === STATUS_STREAM_ERROR &&
+        meta.attempt >= RETRY_MAX_STREAM_ERROR_ATTEMPTS
+      ) {
         return Cause.done(meta.attempt)
       }
       // Cap retries for empty responses (statusCode 902) — model processes but returns nothing
-      if (SessionV1.APIError.isInstance(error) && error.data.statusCode === STATUS_EMPTY_RESPONSE && meta.attempt >= RETRY_MAX_EMPTY_RESPONSE_ATTEMPTS) {
+      if (
+        SessionV1.APIError.isInstance(error) &&
+        error.data.statusCode === STATUS_EMPTY_RESPONSE &&
+        meta.attempt >= RETRY_MAX_EMPTY_RESPONSE_ATTEMPTS
+      ) {
         return Cause.done(meta.attempt)
       }
       return Effect.gen(function* () {

@@ -430,7 +430,10 @@ function mapProviderOptions(
 export function message(msgs: ModelMessage[], model: Provider.Model, options: Record<string, unknown>) {
   msgs = unsupportedParts(msgs, model)
   msgs = normalizeMessages(msgs, model, options)
-  if (model.api.npm === "@ai-sdk/amazon-bedrock" && (model.api.id.includes("anthropic") || model.api.id.includes("claude"))) {
+  if (
+    model.api.npm === "@ai-sdk/amazon-bedrock" &&
+    (model.api.id.includes("anthropic") || model.api.id.includes("claude"))
+  ) {
     msgs = reorderBedrockToolCalls(msgs)
   }
   if (
