@@ -345,6 +345,11 @@ const lowerMedia = Effect.fn("OpenResponses.lowerMedia")(function* (
   request: LLMRequest,
   extension: Extension,
 ) {
+  // Media the route cannot ingest (xlsx, csv-as-blob, ...) lowers to text —
+  // decoded content for text-like mimes, a placeholder otherwise — instead
+  // of failing the whole request.
+  const fallback = ProviderShared.unsupportedMediaText(part, MEDIA_MIMES)
+  if (fallback !== undefined) return { type: "input_text" as const, text: fallback }
   const media = yield* ProviderShared.validateMedia(extension.name, part, MEDIA_MIMES)
   const extended = extension.lowerMedia?.({ part, media, request })
   if (extended) return extended

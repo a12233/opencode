@@ -209,6 +209,57 @@ export const validateMedia = Effect.fn("ProviderShared.validateMedia")(function*
 export const validateToolFile = (route: string, part: Tool.FileContent, supportedMimes: ReadonlySet<string>) =>
   validateMedia(route, { type: "media", mediaType: part.mime, data: part.uri, filename: part.name }, supportedMimes)
 
+const TEXT_MIME_TYPES = new Set([
+  "application/json",
+  "application/xml",
+  "application/javascript",
+  "application/typescript",
+  "application/x-yaml",
+  "application/yaml",
+  "application/toml",
+  "application/x-sh",
+  "application/sql",
+  "application/graphql",
+  "application/x-httpd-php",
+  "application/xhtml+xml",
+  "application/ld+json",
+])
+
+export const isTextMime = (mime: string) => {
+  const lowered = mime.toLowerCase()
+  if (lowered.startsWith("text/")) return true
+  if (TEXT_MIME_TYPES.has(lowered)) return true
+  return lowered.endsWith("+xml") || lowered.endsWith("+json")
+}
+
+const decodeMediaText = (data: MediaPart["data"]) => {
+  if (typeof data !== "string") return Buffer.from(data).toString("utf-8")
+  const commaIndex = data.startsWith("data:") ? data.indexOf(",") : -1
+  const base64 = commaIndex === -1 ? data : data.slice(commaIndex + 1)
+  return Buffer.from(base64, "base64").toString("utf-8")
+}
+
+/**
+ * Graceful text fallback for media a route cannot lower natively. Text-like
+ * files (csv, json, xml, ...) arriving as base64 blobs — typically from MCP
+ * tool results — decode to their text content; other binary files (xlsx,
+ * zip, ...) become a placeholder. Returns undefined for supported mimes so
+ * callers fall through to the native media lowering, which still hard-fails
+ * on malformed payloads of supported types.
+ */
+export const unsupportedMediaText = (part: MediaPart, supportedMimes: ReadonlySet<string>) => {
+  const mime = part.mediaType.toLowerCase()
+  if (supportedMimes.has(mime)) return undefined
+  if (isTextMime(mime)) {
+    try {
+      return decodeMediaText(part.data)
+    } catch {
+      // fall through to the placeholder below
+    }
+  }
+  return `[Binary file${part.filename ? ` "${part.filename}"` : ""}: ${part.mediaType}]`
+}
+
 export const trimBaseUrl = (value: string) => value.replace(/\/+$/, "")
 
 export const toolResultText = (part: ToolResultPart) => {
