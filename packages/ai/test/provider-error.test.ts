@@ -13,6 +13,7 @@ describe("provider error classification", () => {
       "Prompt has 5,958,968 tokens, but the configured context size is 256,000 tokens",
       "Too many tokens",
       "Token limit exceeded",
+      "invalid_prompt: prompt tokens (1610386) exceed model maximum (1050000) for openai.gpt-5.6-sol",
     ]
 
     expect(messages.every(isContextOverflow)).toBe(true)
@@ -73,6 +74,23 @@ describe("provider error classification", () => {
         (message) => classifyProviderFailure({ message })._tag,
       ),
     ).toEqual(["ProviderInternal", "ProviderInternal"])
+  })
+
+  test("classifies server-error messages behind client-error codes as provider internal", () => {
+    // Mantle reports transient upstream failures as `invalid_prompt: Internal
+    // server error` — the code alone would make this a non-retryable
+    // InvalidRequest, but the message identifies a retryable server fault.
+    expect(
+      [
+        classifyProviderFailure({ message: "invalid_prompt: Internal server error" }),
+        classifyProviderFailure({ message: "Internal server error", code: "invalid_prompt" }),
+        classifyProviderFailure({ message: "upstream connect error or disconnect/reset before headers" }),
+      ].map((reason) => reason._tag),
+    ).toEqual(["ProviderInternal", "ProviderInternal", "ProviderInternal"])
+    // A genuine invalid prompt stays non-retryable.
+    expect(classifyProviderFailure({ message: "prompt is malformed", code: "invalid_prompt" })._tag).toBe(
+      "InvalidRequest",
+    )
   })
 
   test("classifies transient client statuses as provider internal", () => {
