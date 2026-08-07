@@ -392,6 +392,14 @@ const lowerMessages = Effect.fn("BedrockConverse.lowerMessages")(function* (
       const cachePoint = BedrockCache.block(breakpoints, part.cache)
       if (cachePoint) content.push(cachePoint)
     }
+    // Parallel tool calls arrive as one tool message per result; Bedrock
+    // requires every toolResult for the preceding toolUse blocks in the same
+    // user turn, so merge consecutive results into one user message.
+    const previous = messages.at(-1)
+    if (previous?.role === "user" && previous.content.some((block) => "toolResult" in block)) {
+      messages[messages.length - 1] = { role: "user", content: [...previous.content, ...content] }
+      continue
+    }
     messages.push({ role: "user", content })
   }
 

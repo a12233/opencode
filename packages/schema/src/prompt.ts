@@ -17,8 +17,14 @@ export const FileSource = Schema.Union([
   .annotate({ identifier: "Prompt.FileSource" })
 export type FileSource = typeof FileSource.Type
 
+// Alphabet + padding checked with a linear pattern: the grouped-quad form
+// ((?:[A-Za-z0-9+/]{4})*...) exhausts the regex engine on multi-megabyte
+// attachments, so quad alignment is validated separately via length % 4.
 export const Base64 = Schema.String.check(
-  Schema.isPattern(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/),
+  Schema.isPattern(/^[A-Za-z0-9+/]*={0,2}$/),
+  Schema.makeFilter<string>((value) => (value.length % 4 === 0 ? undefined : "base64 length must be a multiple of 4"), {
+    identifier: "Base64Length",
+  }),
 ).annotate({ identifier: "Prompt.Base64" })
 export type Base64 = typeof Base64.Type
 

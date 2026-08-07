@@ -668,6 +668,51 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
+  it.effect("merges consecutive tool results into one user turn", () =>
+    Effect.gen(function* () {
+      // Parallel tool calls replay as one tool message per result; Bedrock
+      // rejects the request unless every toolResult for the preceding
+      // toolUse blocks lands in the same user message.
+      const prepared = yield* compileRequest(
+        LLM.request({
+          model,
+          messages: [
+            Message.user("Check both."),
+            Message.make({
+              role: "assistant",
+              content: [
+                { type: "tool-call", id: "tool_1", name: "lookup", input: { query: "a" } },
+                { type: "tool-call", id: "tool_2", name: "lookup", input: { query: "b" } },
+              ],
+            }),
+            Message.tool({ id: "tool_1", name: "lookup", result: "one", resultType: "text" }),
+            Message.tool({ id: "tool_2", name: "lookup", result: "two", resultType: "text" }),
+          ],
+          tools: [{ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } }],
+          cache: "none",
+        }),
+      )
+
+      expect(prepared.body.messages).toEqual([
+        { role: "user", content: [{ text: "Check both." }] },
+        {
+          role: "assistant",
+          content: [
+            { toolUse: { toolUseId: "tool_1", name: "lookup", input: { query: "a" } } },
+            { toolUse: { toolUseId: "tool_2", name: "lookup", input: { query: "b" } } },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            { toolResult: { toolUseId: "tool_1", content: [{ text: "one" }], status: "success" } },
+            { toolResult: { toolUseId: "tool_2", content: [{ text: "two" }], status: "success" } },
+          ],
+        },
+      ])
+    }),
+  )
+
   it.effect("classifies throttlingException as a rate limit", () =>
     Effect.gen(function* () {
       const body = concat([
