@@ -28,6 +28,7 @@ export const DocumentBlock = Schema.Struct({
   }),
 })
 export type DocumentBlock = Schema.Schema.Type<typeof DocumentBlock>
+export type Block = ImageBlock | DocumentBlock
 
 const IMAGE_FORMATS = {
   "image/png": "png",
@@ -61,13 +62,31 @@ const documentName = (name: string | undefined, format: DocumentFormat) => {
   return sanitized || `document-${format}`
 }
 
-const documentBlock = (name: string, format: DocumentFormat, bytes: string): DocumentBlock => ({
+const documentBlock = (name: string | undefined, format: DocumentFormat, bytes: string): DocumentBlock => ({
   document: {
     format,
     name: documentName(name, format),
     source: { bytes },
   },
 })
+
+// Bedrock requires document names to be unique across the complete messages array.
+export const uniqueDocumentNames = () => {
+  const used = new Set<string>()
+  return (block: Block): Block => {
+    if (!("document" in block)) return block
+    const base = block.document.name
+    let name = base
+    let suffix = 2
+    while (used.has(name.toLowerCase())) {
+      name = `${base}-${suffix}`
+      suffix += 1
+    }
+    used.add(name.toLowerCase())
+    if (name === base) return block
+    return { document: { ...block.document, name } }
+  }
+}
 
 // Route by MIME. Known image/document formats lower into a typed block; anything
 // else fails with a clear error instead of silently degrading to a malformed
@@ -89,8 +108,6 @@ export const lower = Effect.fn("BedrockMedia.lower")(function* (part: MediaPart)
     return yield* ProviderShared.invalidRequest(`Bedrock Converse does not support image media type ${part.mediaType}`)
   const documentFormat = DOCUMENT_FORMATS[mime as keyof typeof DOCUMENT_FORMATS]
   if (documentFormat) {
-    if (!part.filename)
-      return yield* ProviderShared.invalidRequest("Bedrock Converse document media requires a filename")
     const media = yield* ProviderShared.validateMedia(
       "Bedrock Converse",
       part,

@@ -2,9 +2,12 @@ export * as AISDKNative from "./aisdk-native"
 
 import { isRecord } from "@opencode-ai/ai/utils/record"
 import { Provider } from "./provider"
+import { Bedrock } from "./bedrock"
+import { BedrockMCSAuth } from "./bedrock-mcs-auth"
 
 export interface Mapping {
   readonly package: string
+  readonly modelID?: string
   readonly settings: Readonly<Record<string, unknown>>
   readonly headers?: Readonly<Record<string, string>>
   readonly body?: Readonly<Record<string, unknown>>
@@ -19,12 +22,18 @@ export interface MapInput {
 export function map(input: MapInput): Mapping | undefined {
   const baseSettings = mapBaseSettings(input.settings)
   switch (input.packageName) {
-    case "@ai-sdk/amazon-bedrock":
+    case "@ai-sdk/amazon-bedrock": {
+      const modelID = Bedrock.resolveModelID(
+        input.modelID,
+        typeof input.settings.region === "string" ? input.settings.region : undefined,
+      )
       return {
         package: "@opencode-ai/ai/providers/amazon-bedrock",
+        ...(modelID === input.modelID ? {} : { modelID }),
         settings: mapBedrockSettings(input.settings, baseSettings),
         ...mapBedrockRequest(input),
       }
+    }
     case "@ai-sdk/amazon-bedrock/mantle":
       return mapBedrockMantle(input, baseSettings)
     case "@ai-sdk/google":
@@ -68,11 +77,13 @@ function mapBedrockSettings(
   baseSettings: Readonly<Record<string, unknown>>,
 ) {
   const apiKey =
-    typeof settings.apiKey === "string"
-      ? settings.apiKey
-      : typeof settings.bearerToken === "string"
-        ? settings.bearerToken
-        : undefined
+    settings.mcs === true
+      ? BedrockMCSAuth.placeholder
+      : typeof settings.apiKey === "string"
+        ? settings.apiKey
+        : typeof settings.bearerToken === "string"
+          ? settings.bearerToken
+          : undefined
   const credentials = mapBedrockCredentials(settings)
   return {
     ...baseSettings,

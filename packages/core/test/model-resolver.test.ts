@@ -42,6 +42,20 @@ const model = (packageName: string | undefined, options: ModelOptions = {}) =>
   })
 
 describe("ModelResolver", () => {
+  it.effect("maps unprefixed Bedrock model IDs to inference profiles before native resolution", () =>
+    Effect.gen(function* () {
+      const resolved = yield* ModelResolver.fromCatalogModel(
+        model(Provider.aisdk("@ai-sdk/amazon-bedrock"), {
+          modelID: "anthropic.claude-fable-5",
+          settings: { region: "us-east-1" },
+        }),
+        Credential.Key.make({ type: "key", key: "secret" }),
+      )
+
+      expect(String(resolved.id)).toBe("us.anthropic.claude-fable-5")
+    }),
+  )
+
   it.effect("maps Bedrock Mantle models to native Responses and safeguards to Chat", () =>
     Effect.gen(function* () {
       const credential = Credential.Key.make({ type: "key", key: "secret" })

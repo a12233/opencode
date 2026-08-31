@@ -1,8 +1,9 @@
 import { Effect, Stream } from "effect"
-import { Headers, HttpClientRequest } from "effect/unstable/http"
+import { Headers, HttpClientError, HttpClientRequest } from "effect/unstable/http"
 import { Auth } from "../auth"
 import { render as renderEndpoint } from "../endpoint"
 import { Framing } from "../framing"
+import { providerRequestId } from "../http-headers"
 import type { HttpMiddleware, Transport, TransportPrepareInput } from "./index"
 import * as ProviderShared from "../../protocols/shared"
 import { mergeJsonRecords, type LLMRequest } from "../../schema"
@@ -27,6 +28,16 @@ const applyQuery = (url: string, query: Record<string, string> | undefined) => {
   const next = new URL(url)
   Object.entries(query).forEach(([key, value]) => next.searchParams.set(key, value))
   return next.toString()
+}
+
+const streamErrorLog = (error: unknown) => {
+  if (!HttpClientError.isHttpClientError(error)) return { cause: error }
+  // HttpClientError retains the request headers and body, so log only transport-safe fields.
+  return {
+    kind: error.reason._tag,
+    description: error.reason.description,
+    cause: error.reason.cause,
+  }
 }
 
 const bodyWithOverlay = <Body>(body: Body, request: LLMRequest, encodeBody: (body: Body) => string) =>
@@ -94,6 +105,15 @@ export const httpJson = <Body, Frame>(input: HttpJsonInput<Body, Frame>): HttpJs
           Effect.map((response) =>
             prepared.framing.frame(
               response.stream.pipe(
+                Stream.tapError((cause) =>
+                  Effect.logError("provider response stream failed", {
+                    provider: request.model.provider,
+                    route: request.model.route.id,
+                    model: request.model.id,
+                    requestId: providerRequestId(response.headers),
+                    ...streamErrorLog(cause),
+                  }),
+                ),
                 Stream.mapError((error) =>
                   ProviderShared.eventError(
                     `${request.model.provider}/${request.model.route.id}`,

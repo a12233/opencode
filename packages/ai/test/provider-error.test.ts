@@ -37,6 +37,16 @@ describe("provider error classification", () => {
     expect(isContextOverflow("413 status code (no body)")).toBe(false)
   })
 
+  test("classifies duplicate Bedrock document names for recovery", () => {
+    expect(
+      classifyProviderFailure({
+        message:
+          'Provider request failed with HTTP 400: {"message":"Messages can\u2019t contain duplicate document names. Rename the document and retry your request."}',
+        status: 400,
+      }),
+    ).toMatchObject({ _tag: "InvalidRequest", classification: "duplicate-document-names" })
+  })
+
   test("does not classify rate limits as context overflow", () => {
     const messages = [
       "Throttling error: Too many tokens, please wait before trying again.",

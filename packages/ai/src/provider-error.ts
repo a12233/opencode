@@ -78,6 +78,7 @@ const RATE_LIMIT_TEXT = /rate increased too quickly|rate[-_\s]?limit|too[_\s]?ma
 const SERVER_TEXT = /internal server error|internal error|service unavailable|upstream connect error|bad gateway/i
 const QUOTA_TEXT = /insufficient[-_\s]?quota|quota[-_\s]?exceeded/i
 const CONTENT_POLICY_TEXT = /content[-_\s]?policy|content_filter|safety/i
+const DUPLICATE_DOCUMENT_NAMES_TEXT = /messages can.t contain duplicate document names/i
 
 export interface ProviderFailure {
   readonly message: string
@@ -109,6 +110,8 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
     return new InvalidRequestReason({ ...common, classification: "context-overflow" })
   if (input.status === 413 || isPayloadTooLarge(text))
     return new InvalidRequestReason({ ...common, classification: "payload-too-large" })
+  if (clientScoped && DUPLICATE_DOCUMENT_NAMES_TEXT.test(text))
+    return new InvalidRequestReason({ ...common, classification: "duplicate-document-names" })
   if (CONTENT_POLICY_TEXT.test(text)) return new ContentPolicyReason(common)
   if (codes.some((code) => QUOTA_CODES.has(code)) || (input.status === 429 && QUOTA_TEXT.test(text)))
     return new QuotaExceededReason(common)
@@ -131,7 +134,10 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
       retryAfterMs: input.retryAfterMs,
       rateLimit: input.rateLimit,
     })
-  if (codes.some((code) => SERVER_CODES.has(code) || code.includes("exhausted") || code.includes("unavailable")) || SERVER_TEXT.test(text))
+  if (
+    codes.some((code) => SERVER_CODES.has(code) || code.includes("exhausted") || code.includes("unavailable")) ||
+    SERVER_TEXT.test(text)
+  )
     return new ProviderInternalReason({
       ...common,
       status: input.status,

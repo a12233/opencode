@@ -2,22 +2,26 @@ import { AISDK } from "@opencode-ai/core/aisdk"
 import { describe, expect } from "bun:test"
 import type { LanguageModelV3 } from "@ai-sdk/provider"
 import { Effect } from "effect"
+import { Agent } from "@opencode-ai/schema/agent"
+import { Session } from "@opencode-ai/schema/session"
 import { Catalog } from "@opencode-ai/core/catalog"
 import { Model } from "@opencode-ai/core/model"
 import { Plugin } from "@opencode-ai/core/plugin"
 import { PluginHost } from "@opencode-ai/core/plugin/host"
-import { AmazonBedrockPlugin } from "@opencode-ai/core/plugin/provider/amazon-bedrock"
+import { PluginHooks } from "@opencode-ai/core/plugin/hooks"
+import { AmazonBedrockPlugin, makeAmazonBedrockPlugin } from "@opencode-ai/core/plugin/provider/amazon-bedrock"
 import { Provider } from "@opencode-ai/core/provider"
+import type { SessionHttpHandler } from "@opencode-ai/plugin/effect/session"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
 
-const addPlugin = Effect.fn(function* () {
+const addPlugin = Effect.fn(function* (definition = AmazonBedrockPlugin) {
   const plugin = yield* Plugin.Service
   const aisdk = yield* AISDK.Service
   const host = yield* PluginHost.make(plugin)
-  yield* AmazonBedrockPlugin.effect(host)
+  yield* definition.effect(host)
 })
 
 function required<T>(value: T | undefined): T {
@@ -78,7 +82,148 @@ function openAIUrl(language: unknown, path: string, modelId: string) {
   })
 }
 
+const http = Effect.fn(function* (
+  providerID: Provider.ID,
+  url: string,
+  statuses: readonly number[],
+  authorization?: string,
+) {
+  const middlewares: Parameters<PluginHooks.Domains["session"]["http"]["use"]>[0][] = []
+  const hooks = yield* PluginHooks.Service
+  yield* hooks.trigger("session", "http", {
+    sessionID: Session.ID.make("ses_bedrock_mcs"),
+    agent: Agent.ID.make("build"),
+    model: Model.Ref.make({ providerID, id: Model.ID.make("model") }),
+    use: (item) =>
+      Effect.sync(() => {
+        middlewares.push(item)
+      }),
+  })
+  const attempts: string[] = []
+  const handler = middlewares.reduce<SessionHttpHandler>(
+    (next, item) => (request) => item(request, next),
+    (request) => {
+      attempts.push(request.headers.get("authorization") ?? "")
+      return Effect.succeed(new Response(null, { status: statuses[attempts.length - 1] ?? 200 }))
+    },
+  )
+  const headers = authorization === undefined ? undefined : { authorization }
+  const response = yield* handler(new Request(url, { method: "POST", headers, body: "{}" }))
+  return { attempts, status: response.status }
+})
+
 describe("AmazonBedrockPlugin", () => {
+  it.effect("injects request-time MCS auth and retries 401 and 403 once", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      yield* catalog.transform((draft) => {
+        draft.provider.update(Provider.ID.amazonBedrock, (provider) => {
+          provider.package = Provider.aisdk("@ai-sdk/amazon-bedrock")
+          provider.settings = { mcs: true, profile: "bedrock-profile", region: "us-west-2" }
+        })
+      })
+      const calls: Array<{ profile: string; region: string; force?: boolean }> = []
+      yield* addPlugin(
+        makeAmazonBedrockPlugin({
+          token: async (input) => {
+            calls.push(input)
+            return `token-${calls.length}`
+          },
+        }),
+      )
+
+      const unauthorized = yield* http(
+        Provider.ID.amazonBedrock,
+        "https://bedrock-runtime.us-west-2.amazonaws.com/model/test/invoke",
+        [401, 200],
+      )
+      const forbidden = yield* http(
+        Provider.ID.amazonBedrock,
+        "https://bedrock-mantle.us-west-2.api.aws/openai/v1/responses",
+        [403, 200],
+      )
+      expect(unauthorized).toEqual({
+        attempts: ["Bearer token-1", "Bearer token-2"],
+        status: 200,
+      })
+      expect(forbidden).toEqual({
+        attempts: ["Bearer token-3", "Bearer token-4"],
+        status: 200,
+      })
+      expect(calls).toEqual([
+        { profile: "bedrock-profile", region: "us-west-2", force: false },
+        { profile: "bedrock-profile", region: "us-west-2", force: true },
+        { profile: "bedrock-profile", region: "us-west-2", force: false },
+        { profile: "bedrock-profile", region: "us-west-2", force: true },
+      ])
+    }),
+  )
+
+  it.effect("leaves standard auth and non-Bedrock hosts untouched", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      yield* catalog.transform((draft) => {
+        draft.provider.update(Provider.ID.amazonBedrock, (provider) => {
+          provider.package = Provider.aisdk("@ai-sdk/amazon-bedrock")
+          provider.settings = { profile: "standard-profile", region: "us-east-1" }
+        })
+      })
+      let calls = 0
+      yield* addPlugin(
+        makeAmazonBedrockPlugin({
+          token: async () => {
+            calls++
+            return "unused"
+          },
+        }),
+      )
+
+      const standard = yield* http(
+        Provider.ID.amazonBedrock,
+        "https://bedrock-runtime.us-east-1.amazonaws.com/model/test/invoke",
+        [200],
+        "Bearer explicit",
+      )
+      const other = yield* http(Provider.ID.amazonBedrock, "https://example.com/v1/responses", [200], "Bearer other")
+      expect(standard.attempts).toEqual(["Bearer explicit"])
+      expect(other.attempts).toEqual(["Bearer other"])
+      expect(calls).toBe(0)
+    }),
+  )
+
+  it.effect("labels Fable inference profiles explicitly", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      yield* catalog.transform((draft) => {
+        draft.provider.update(Provider.ID.amazonBedrock, (provider) => {
+          provider.package = Provider.aisdk("@ai-sdk/amazon-bedrock")
+        })
+        for (const [id, name] of [
+          ["anthropic.claude-fable-5", "Claude Fable 5"],
+          ["us.anthropic.claude-fable-5", "Claude Fable 5 (US)"],
+          ["global.anthropic.claude-fable-5", "Claude Fable 5 (Global)"],
+        ]) {
+          draft.model.update(Provider.ID.amazonBedrock, Model.ID.make(id), (model) => {
+            model.name = name
+          })
+        }
+      })
+      yield* addPlugin()
+
+      expect(
+        required(yield* catalog.model.get(Provider.ID.amazonBedrock, Model.ID.make("anthropic.claude-fable-5"))).name,
+      ).toBe("Claude Fable 5 (Regional Inference Profile)")
+      expect(
+        required(yield* catalog.model.get(Provider.ID.amazonBedrock, Model.ID.make("us.anthropic.claude-fable-5")))
+          .name,
+      ).toBe("Claude Fable 5 (US Inference Profile)")
+      expect(
+        required(yield* catalog.model.get(Provider.ID.amazonBedrock, Model.ID.make("global.anthropic.claude-fable-5")))
+          .name,
+      ).toBe("Claude Fable 5 (Global Inference Profile)")
+    }),
+  )
+
   it.effect("moves endpoint setting to baseURL", () =>
     Effect.gen(function* () {
       const catalog = yield* Catalog.Service
@@ -179,6 +324,39 @@ describe("AmazonBedrockPlugin", () => {
           expect(result.sdk).toBeDefined()
           expect(bedrockBaseURL(result.sdk)).toBe("https://bedrock-runtime.us-east-1.amazonaws.com")
         }),
+    ),
+  )
+
+  it.effect("uses a request-time bearer placeholder when MCS auth is enabled", () =>
+    withEnv({ AWS_BEARER_TOKEN_BEDROCK: undefined, AWS_PROFILE: undefined, AWS_ACCESS_KEY_ID: undefined }, () =>
+      Effect.gen(function* () {
+        const aisdk = yield* AISDK.Service
+        const headers: Array<string | null> = []
+        yield* addPlugin()
+        const result = yield* aisdk.runSDK({
+          model: Model.Info.make({
+            ...Model.Info.default(Provider.ID.amazonBedrock, Model.ID.make("anthropic.claude-sonnet-4-5")),
+            modelID: Model.ID.make("anthropic.claude-sonnet-4-5"),
+            package: Provider.aisdk("test-provider"),
+          }),
+          package: "@ai-sdk/amazon-bedrock",
+          options: {
+            name: "amazon-bedrock",
+            mcs: true,
+            fetch: async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+              headers.push(new Headers(init?.headers).get("authorization"))
+              return new Response("{}")
+            },
+          },
+        })
+        yield* Effect.promise(() =>
+          bedrockFetch(result.sdk)("https://bedrock-runtime.us-east-1.amazonaws.com/model/test/invoke", {
+            body: "{}",
+            method: "POST",
+          }),
+        )
+        expect(headers).toEqual(["Bearer opencode-mcs-request-time"])
+      }),
     ),
   )
 

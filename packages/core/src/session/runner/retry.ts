@@ -25,10 +25,11 @@ export function isRetryable(error: AIError) {
     case "Authentication":
     case "QuotaExceeded":
     case "ContentPolicy":
-    case "InvalidRequest":
     case "NoRoute":
     case "UnknownProvider":
       return false
+    case "InvalidRequest":
+      return error.reason.classification === "duplicate-document-names"
     default: {
       const exhaustive: never = error.reason
       return exhaustive

@@ -16,6 +16,17 @@ describe("AISDKNative", () => {
     })
   })
 
+  test("uses request-time bearer auth for MCS-enabled Bedrock routes", () => {
+    expect(map("@ai-sdk/amazon-bedrock", { mcs: true, region: "us-east-1" })).toEqual({
+      package: "@opencode-ai/ai/providers/amazon-bedrock",
+      settings: { apiKey: "opencode-mcs-request-time", region: "us-east-1" },
+    })
+    expect(map("@ai-sdk/amazon-bedrock/mantle", { mcs: true, region: "us-east-1" }, "openai.gpt-oss-120b")).toEqual({
+      package: "@opencode-ai/ai/providers/amazon-bedrock/mantle/responses",
+      settings: { apiKey: "opencode-mcs-request-time", region: "us-east-1" },
+    })
+  })
+
   test("maps Bedrock provider and request options", () => {
     expect(
       map(
@@ -37,6 +48,7 @@ describe("AISDKNative", () => {
       ),
     ).toEqual({
       package: "@opencode-ai/ai/providers/amazon-bedrock",
+      modelID: "us.anthropic.claude-sonnet-4-6-v1",
       settings: { region: "us-east-1", topP: 0.8 },
       headers: { "x-test": "value" },
       body: {
@@ -66,6 +78,18 @@ describe("AISDKNative", () => {
       map("@ai-sdk/amazon-bedrock", { reasoningConfig: { maxReasoningEffort: "high" } }, "openai.gpt-oss-120b-1:0")
         ?.body,
     ).toEqual({ additionalModelRequestFields: { reasoning_effort: "high" } })
+  })
+
+  test("maps unprefixed Bedrock model IDs to regional inference profiles", () => {
+    expect(map("@ai-sdk/amazon-bedrock", { region: "us-east-1" }, "anthropic.claude-fable-5")?.modelID).toBe(
+      "us.anthropic.claude-fable-5",
+    )
+    expect(map("@ai-sdk/amazon-bedrock", { region: "eu-west-1" }, "anthropic.claude-fable-5")?.modelID).toBe(
+      "eu.anthropic.claude-fable-5",
+    )
+    expect(map("@ai-sdk/amazon-bedrock", { region: "us-east-1" }, "global.anthropic.claude-fable-5")?.modelID).toBe(
+      undefined,
+    )
   })
 
   test("maps Bedrock Mantle models to their supported native APIs", () => {
