@@ -285,7 +285,10 @@ const lowerToolCall = (part: ToolCallPart): BedrockToolUseBlock => ({
   },
 })
 
-const lowerToolResultContent = Effect.fn("BedrockConverse.lowerToolResultContent")(function* (part: ToolResultPart) {
+const lowerToolResultContent = Effect.fn("BedrockConverse.lowerToolResultContent")(function* (
+  part: ToolResultPart,
+  uniqueDocumentName: ReturnType<typeof BedrockMedia.uniqueDocumentNames>,
+) {
   if (part.result.type === "text" || part.result.type === "error")
     return [{ text: ProviderShared.toolResultText(part) }]
   if (part.result.type === "json") return [{ json: part.result.value }]
@@ -302,16 +305,19 @@ const lowerToolResultContent = Effect.fn("BedrockConverse.lowerToolResultContent
       data: item.uri,
       filename: item.name,
     })
-    content.push(media)
+    content.push(uniqueDocumentName(media))
   }
   return content
 })
 
-const lowerToolResult = Effect.fn("BedrockConverse.lowerToolResult")(function* (part: ToolResultPart) {
+const lowerToolResult = Effect.fn("BedrockConverse.lowerToolResult")(function* (
+  part: ToolResultPart,
+  uniqueDocumentName: ReturnType<typeof BedrockMedia.uniqueDocumentNames>,
+) {
   return {
     toolResult: {
       toolUseId: part.id,
-      content: yield* lowerToolResultContent(part),
+      content: yield* lowerToolResultContent(part, uniqueDocumentName),
       status: part.result.type === "error" ? "error" : "success",
     },
   } satisfies BedrockToolResultBlock
@@ -322,6 +328,7 @@ const lowerMessages = Effect.fn("BedrockConverse.lowerMessages")(function* (
   breakpoints: BedrockCache.Breakpoints,
 ) {
   const messages: BedrockMessage[] = []
+  const uniqueDocumentName = BedrockMedia.uniqueDocumentNames()
 
   for (const message of request.messages) {
     if (message.role === "system") {
@@ -344,7 +351,7 @@ const lowerMessages = Effect.fn("BedrockConverse.lowerMessages")(function* (
           continue
         }
         if (part.type === "media") {
-          content.push(yield* BedrockMedia.lower(part))
+          content.push(uniqueDocumentName(yield* BedrockMedia.lower(part)))
           continue
         }
       }
@@ -388,9 +395,17 @@ const lowerMessages = Effect.fn("BedrockConverse.lowerMessages")(function* (
     for (const part of message.content) {
       if (!ProviderShared.supportsContent(part, ["tool-result"]))
         return yield* ProviderShared.unsupportedContent("Bedrock Converse", "tool", ["tool-result"])
-      content.push(yield* lowerToolResult(part))
+      content.push(yield* lowerToolResult(part, uniqueDocumentName))
       const cachePoint = BedrockCache.block(breakpoints, part.cache)
       if (cachePoint) content.push(cachePoint)
+    }
+    // Parallel tool calls arrive as one tool message per result; Bedrock
+    // requires every toolResult for the preceding toolUse blocks in the same
+    // user turn, so merge consecutive results into one user message.
+    const previous = messages.at(-1)
+    if (previous?.role === "user" && previous.content.some((block) => "toolResult" in block)) {
+      messages[messages.length - 1] = { role: "user", content: [...previous.content, ...content] }
+      continue
     }
     messages.push({ role: "user", content })
   }

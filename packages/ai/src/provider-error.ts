@@ -40,6 +40,7 @@ const patterns = [
   /model_context_window_exceeded/i,
   /too many tokens/i,
   /token limit exceeded/i,
+  /prompt tokens \([\d,]+\) exceed model maximum \([\d,]+\)/i,
 ]
 
 const payloadPatterns = [/request_too_large/i, /request entity too large/i, /payload too large/i, /request too large/i]
@@ -62,6 +63,7 @@ const QUOTA_CODES = new Set(["insufficient_quota", "usage_not_included", "billin
 const SERVER_CODES = new Set([
   "api_error",
   "internal_error",
+  "internal_server_error",
   "internalserverexception",
   "modelstreamerrorexception",
   "overloaded_error",
@@ -71,8 +73,13 @@ const SERVER_CODES = new Set([
 ])
 const INVALID_REQUEST_CODES = new Set(["invalid_prompt", "invalid_request_error", "validationexception"])
 const RATE_LIMIT_TEXT = /rate increased too quickly|rate[-_\s]?limit|too[_\s]?many[_\s]?requests/i
+// Some proxies report transient upstream failures with a client-error code like
+// `invalid_prompt` but a message that plainly says the server broke. Trust the
+// message: these are retryable, not user errors.
+const SERVER_TEXT = /internal server error|internal error|service unavailable|upstream connect error|bad gateway/i
 const QUOTA_TEXT = /insufficient[-_\s]?quota|quota[-_\s]?exceeded/i
 const CONTENT_POLICY_TEXT = /content[-_\s]?policy|content_filter|safety/i
+const DUPLICATE_DOCUMENT_NAMES_TEXT = /messages can.t contain duplicate document names/i
 
 export interface ProviderFailure {
   readonly message: string
@@ -104,6 +111,8 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
     return new InvalidRequestReason({ ...common, classification: "context-overflow" })
   if (input.status === 413 || isPayloadTooLarge(text))
     return new InvalidRequestReason({ ...common, classification: "payload-too-large" })
+  if (clientScoped && DUPLICATE_DOCUMENT_NAMES_TEXT.test(text))
+    return new InvalidRequestReason({ ...common, classification: "duplicate-document-names" })
   if (CONTENT_POLICY_TEXT.test(text)) return new ContentPolicyReason(common)
   if (codes.some((code) => QUOTA_CODES.has(code)) || (input.status === 429 && QUOTA_TEXT.test(text)))
     return new QuotaExceededReason(common)
@@ -126,7 +135,10 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
       retryAfterMs: input.retryAfterMs,
       rateLimit: input.rateLimit,
     })
-  if (codes.some((code) => SERVER_CODES.has(code) || code.includes("exhausted") || code.includes("unavailable")))
+  if (
+    codes.some((code) => SERVER_CODES.has(code) || code.includes("exhausted") || code.includes("unavailable")) ||
+    SERVER_TEXT.test(text)
+  )
     return new ProviderInternalReason({
       ...common,
       status: input.status,

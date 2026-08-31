@@ -400,6 +400,11 @@ const lowerServerToolResult = Effect.fn("AnthropicMessages.lowerServerToolResult
 })
 
 const lowerMedia = Effect.fn("AnthropicMessages.lowerMedia")(function* (part: MediaPart) {
+  // Media the route cannot ingest (xlsx, csv-as-blob, ...) lowers to text —
+  // decoded content for text-like mimes, a placeholder otherwise — instead
+  // of failing the whole request.
+  const fallback = ProviderShared.unsupportedMediaText(part, MEDIA_MIMES)
+  if (fallback !== undefined) return { type: "text" as const, text: fallback } satisfies AnthropicTextBlock
   const media = yield* ProviderShared.validateMedia("Anthropic Messages", part, MEDIA_MIMES)
   if (media.mime === "application/pdf")
     return {

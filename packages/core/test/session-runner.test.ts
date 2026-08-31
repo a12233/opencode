@@ -10,6 +10,7 @@ import {
   TransportReason,
   InvalidProviderOutputReason,
   InvalidRequestReason,
+  ProviderInternalReason,
   RateLimitReason,
 } from "@opencode-ai/ai"
 import * as OpenAIChat from "@opencode-ai/ai/protocols/openai-chat"
@@ -535,6 +536,15 @@ const rateLimited = (retryAfterMs?: number) =>
     module: "test",
     method: "stream",
     reason: new RateLimitReason({ message: "Rate limited", retryAfterMs }),
+  })
+
+const providerInternal = () =>
+  new AIError({
+    module: "test",
+    method: "stream",
+    reason: new ProviderInternalReason({
+      message: "server_error: The server had an error while processing your request. Sorry about that!",
+    }),
   })
 
 const setupOverflowRecovery = Effect.gen(function* () {
@@ -3976,6 +3986,69 @@ describe("SessionRunnerLLM", () => {
         { type: "user" },
         { type: "assistant", finish: "stop", content: [{ type: "text", text: "Recovered" }] },
       ])
+    }),
+  )
+
+  it.effect("retries a server error after malformed unexecuted tool input", () =>
+    Effect.gen(function* () {
+      const session = yield* setup
+      const failure = providerInternal()
+      const marker = "partial-server-error-input"
+      yield* admit(session, "Retry server error")
+      yield* TestLLM.push(
+        TestLLM.failAfter(
+          failure,
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.reasoningStart({ id: "failed-reasoning" }),
+          LLMEvent.reasoningEnd({ id: "failed-reasoning" }),
+          LLMEvent.toolInputStart({ id: "failed-tool", name: "echo" }),
+          LLMEvent.toolInputDelta({ id: "failed-tool", name: "echo", text: marker }),
+          LLMEvent.toolInputEnd({ id: "failed-tool", name: "echo" }),
+          LLMEvent.toolInputError({ id: "failed-tool", name: "echo", raw: marker }),
+        ),
+      )
+      yield* TestLLM.push(TestLLM.text("Recovered", "server-error-success"))
+
+      const run = yield* session.resume(sessionID).pipe(Effect.forkChild)
+      yield* TestLLM.wait(1)
+      yield* TestClock.adjust("2 seconds")
+      yield* Fiber.join(run)
+
+      expect(requests).toHaveLength(2)
+      expect(JSON.stringify(requests[1])).not.toContain(marker)
+      expect(executions).toEqual([])
+      expect(yield* recordedEventTypes(sessionID)).toContain("session.retry.scheduled.1")
+      expect(yield* session.context(sessionID)).toMatchObject([
+        { type: "user" },
+        {
+          type: "assistant",
+          finish: "stop",
+          content: [
+            { type: "reasoning", text: "" },
+            { type: "tool", id: "failed-tool", executed: false, state: { status: "error" } },
+            { type: "text", text: "Recovered" },
+          ],
+        },
+      ])
+    }),
+  )
+
+  it.effect("does not retry a server error after visible output", () =>
+    Effect.gen(function* () {
+      const session = yield* setup
+      const failure = providerInternal()
+      yield* TestLLM.push(
+        TestLLM.failAfter(
+          failure,
+          LLMEvent.stepStart({ index: 0 }),
+          LLMEvent.textStart({ id: "partial-server-error" }),
+          LLMEvent.textDelta({ id: "partial-server-error", text: "Partial" }),
+        ),
+      )
+
+      expect(yield* runPrompt(session, "Do not replay server output").pipe(Effect.flip)).toBe(failure)
+      expect(requests).toHaveLength(1)
+      expect(yield* recordedEventTypes(sessionID)).not.toContain("session.retry.scheduled.1")
     }),
   )
 

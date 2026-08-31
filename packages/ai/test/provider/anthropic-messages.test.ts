@@ -358,9 +358,9 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
-  it.effect("rejects unsupported media in tool-result content with a clear error", () =>
+  it.effect("lowers unsupported media in tool-result content to a placeholder", () =>
     Effect.gen(function* () {
-      const error = yield* compileRequest(
+      const prepared = yield* compileRequest(
         LLM.request({
           id: "req_tool_result_unsupported_media",
           model,
@@ -375,10 +375,16 @@ describe("Anthropic Messages route", () => {
           ],
           cache: "none",
         }),
-      ).pipe(Effect.flip)
+      )
 
-      expect(error.message).toContain("Anthropic Messages")
-      expect(error.message).toContain("audio/mpeg")
+      const toolResult = prepared.body.messages
+        .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
+        .find((block) => block.type === "tool_result")
+      expect(toolResult).toMatchObject({
+        type: "tool_result",
+        tool_use_id: "call_1",
+        content: [{ type: "text", text: "[Binary file: audio/mpeg]" }],
+      })
     }),
   )
 

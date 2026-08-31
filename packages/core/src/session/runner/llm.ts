@@ -215,13 +215,26 @@ const layer = Layer.effect(
       const promoted = promotable ? yield* SessionPending.promote(db, bus, selected.session.id, promotable) : 0
       // Promoted input opens a fresh step allowance.
       const currentStep = promoted > 0 ? 1 : step
-      const loaded = yield* context.load(selected)
+      const loadedContext = yield* context.load(selected)
+      // A retry reuses the assistant identity, but the provider must receive the original
+      // request rather than the failed attempt's partial reasoning or tool input.
+      const loaded = {
+        ...loadedContext,
+        messages: loadedContext.messages.filter((message) => message.id !== assistantMessageID),
+      }
       const { session, agent } = loaded
       const resolved = loaded.model
       const model = resolved.model
       // Make room: history must fit the context window before the call. A pending manual
       // compaction owns this instead; the runner executes it between steps.
-      const compactionInput = { session, messages: loaded.messages, model, cost: resolved.cost }
+      const compactionInput = {
+        session,
+        messages: loaded.messages,
+        model,
+        ref: resolved.ref,
+        agent: agent.id,
+        cost: resolved.cost,
+      }
       if (compaction.required(compactionInput) && !(yield* SessionPending.compaction(db, session.id))) {
         const compacted = yield* compaction.compact(compactionInput)
         if (compacted.status === "completed")
@@ -369,11 +382,13 @@ const layer = Layer.effect(
           // escapes as a scheduled retry or fails the assistant durably.
           const llmFailure = streamFailure instanceof AIError ? streamFailure : undefined
           const llmError = llmFailure && !publisher.record().providerFailed ? toSessionError(llmFailure) : undefined
+          const retryAllowedAfterOutput =
+            llmFailure?.reason._tag === "ProviderInternal" && !publisher.record().retryBlocked
           if (
             llmFailure &&
             llmError &&
             SessionRunnerRetry.isRetryable(llmFailure) &&
-            !publisher.record().outputStarted
+            (!publisher.record().outputStarted || retryAllowedAfterOutput)
           ) {
             // RetryScheduled and Step.Failed fold onto an existing assistant message, so
             // Step.Started must be durable before the failure escapes.

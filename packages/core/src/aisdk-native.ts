@@ -2,9 +2,11 @@ export * as AISDKNative from "./aisdk-native"
 
 import { isRecord } from "@opencode-ai/ai/utils/record"
 import { Provider } from "./provider"
+import { Bedrock } from "./bedrock"
 
 export interface Mapping {
   readonly package: string
+  readonly modelID?: string
   readonly settings: Readonly<Record<string, unknown>>
   readonly headers?: Readonly<Record<string, string>>
   readonly body?: Readonly<Record<string, unknown>>
@@ -19,12 +21,18 @@ export interface MapInput {
 export function map(input: MapInput): Mapping | undefined {
   const baseSettings = mapBaseSettings(input.settings)
   switch (input.packageName) {
-    case "@ai-sdk/amazon-bedrock":
+    case "@ai-sdk/amazon-bedrock": {
+      const modelID = Bedrock.resolveModelID(
+        input.modelID,
+        typeof input.settings.region === "string" ? input.settings.region : undefined,
+      )
       return {
         package: "@opencode-ai/ai/providers/amazon-bedrock",
+        ...(modelID === input.modelID ? {} : { modelID }),
         settings: mapBedrockSettings(input.settings, baseSettings),
         ...mapBedrockRequest(input),
       }
+    }
     case "@ai-sdk/amazon-bedrock/mantle":
       return mapBedrockMantle(input, baseSettings)
     case "@ai-sdk/google":

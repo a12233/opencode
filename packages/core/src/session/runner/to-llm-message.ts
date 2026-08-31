@@ -106,6 +106,19 @@ const toolResult = (tool: SessionMessage.AssistantTool, providerMetadata: Provid
       providerMetadata,
     })
   }
+  // streaming/running: the turn was interrupted (abort, crash, provider
+  // failure) before the tool settled. Tool states are terminal at step
+  // boundaries in live turns, so a non-terminal state here is always stale
+  // history — and providers reject replay of a toolUse without a paired
+  // toolResult, so synthesize an interrupted-error result.
+  return ToolResultPart.make({
+    id: tool.id,
+    name: tool.name,
+    result: { error: "Tool execution was interrupted before it completed.", content: [] },
+    resultType: "error",
+    providerExecuted: tool.executed,
+    providerMetadata,
+  })
 }
 
 const assistant = (message: SessionMessage.Assistant, model: Model.Ref, providerMetadataKey: string) => {

@@ -13,6 +13,7 @@ describe("provider error classification", () => {
       "Prompt has 5,958,968 tokens, but the configured context size is 256,000 tokens",
       "Too many tokens",
       "Token limit exceeded",
+      "invalid_prompt: prompt tokens (1610386) exceed model maximum (1050000) for openai.gpt-5.6-sol",
     ]
 
     expect(messages.every(isContextOverflow)).toBe(true)
@@ -34,6 +35,16 @@ describe("provider error classification", () => {
       ),
     )
     expect(isContextOverflow("413 status code (no body)")).toBe(false)
+  })
+
+  test("classifies duplicate Bedrock document names for recovery", () => {
+    expect(
+      classifyProviderFailure({
+        message:
+          'Provider request failed with HTTP 400: {"message":"Messages can\u2019t contain duplicate document names. Rename the document and retry your request."}',
+        status: 400,
+      }),
+    ).toMatchObject({ _tag: "InvalidRequest", classification: "duplicate-document-names" })
   })
 
   test("does not classify rate limits as context overflow", () => {
@@ -75,6 +86,23 @@ describe("provider error classification", () => {
     ).toEqual(["ProviderInternal", "ProviderInternal"])
   })
 
+  test("classifies server-error messages behind client-error codes as provider internal", () => {
+    // Some proxies report transient upstream failures as `invalid_prompt:
+    // Internal server error` — the code alone would make this a non-retryable
+    // InvalidRequest, but the message identifies a retryable server fault.
+    expect(
+      [
+        classifyProviderFailure({ message: "invalid_prompt: Internal server error" }),
+        classifyProviderFailure({ message: "Internal server error", code: "invalid_prompt" }),
+        classifyProviderFailure({ message: "upstream connect error or disconnect/reset before headers" }),
+      ].map((reason) => reason._tag),
+    ).toEqual(["ProviderInternal", "ProviderInternal", "ProviderInternal"])
+    // A genuine invalid prompt stays non-retryable.
+    expect(classifyProviderFailure({ message: "prompt is malformed", code: "invalid_prompt" })._tag).toBe(
+      "InvalidRequest",
+    )
+  })
+
   test("classifies transient client statuses as provider internal", () => {
     expect([408, 409].map((status) => classifyProviderFailure({ message: `HTTP ${status}`, status })._tag)).toEqual([
       "ProviderInternal",
@@ -90,6 +118,15 @@ describe("provider error classification", () => {
         '{"code":"bad_request","error":{"type":"invalid_request_error"}}',
       ].map((message) => classifyProviderFailure({ message })._tag),
     ).toEqual(["QuotaExceeded", "ProviderInternal", "InvalidRequest"])
+  })
+
+  test("classifies OpenAI internal_server_error payloads as provider internal", () => {
+    expect(
+      classifyProviderFailure({
+        message:
+          '{"message":"The server had an error while processing your request. Sorry about that!","code":"internal_server_error"}',
+      })._tag,
+    ).toBe("ProviderInternal")
   })
 
   test("keeps unknown and malformed provider payloads non-retryable", () => {

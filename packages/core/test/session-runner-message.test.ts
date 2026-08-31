@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Message } from "@opencode-ai/ai"
+import { Message, type ContentPart } from "@opencode-ai/ai"
 import { Model } from "@opencode-ai/core/model"
 import { Provider } from "@opencode-ai/core/provider"
 import { SessionMessage } from "@opencode-ai/core/session/message"
@@ -424,7 +424,7 @@ Recent work
       model,
     )
 
-    expect(messages.map((message) => message.role)).toEqual(["assistant", "tool"])
+    expect(messages.map((message) => message.role)).toEqual(["assistant", "tool", "tool", "tool"])
     expect(messages[0]?.content).toEqual([
       { type: "text", text: "Checking" },
       { type: "reasoning", text: "Think", providerMetadata: { provider: { signature: "sig_1" } } },
@@ -472,7 +472,18 @@ Recent work
         },
       },
     ])
-    expect(messages[1]?.content).toEqual([
+    const interrupted = (id: string): ContentPart => ({
+      type: "tool-result",
+      id,
+      name: "read",
+      result: {
+        type: "error",
+        value: { error: "Tool execution was interrupted before it completed.", content: [] },
+      },
+    })
+    expect(messages[1]?.content).toEqual([interrupted("pending")])
+    expect(messages[2]?.content).toEqual([interrupted("running")])
+    expect(messages[3]?.content).toEqual([
       {
         type: "tool-result",
         id: "completed",
@@ -519,7 +530,7 @@ Recent work
   })
 
   test("replays flat state under an OpenCode hosted model's route key", () => {
-    const opencode = Model.Ref.make({ id: Model.ID.make("claude-fable-5"), providerID: Provider.ID.opencode })
+    const opencode = Model.Ref.make({ id: Model.ID.make("claude-sonnet-4-5"), providerID: Provider.ID.opencode })
     const messages = toLLMMessages(
       [
         SessionMessage.Assistant.make({

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { LLMClient, LLMEvent, LanguageModel, type LLMRequest } from "@opencode-ai/ai"
+import type { StreamOptions } from "@opencode-ai/ai/route"
 import { OpenAIChat } from "@opencode-ai/ai/protocols"
 import { Config } from "@opencode-ai/core/config"
 import { Database } from "@opencode-ai/core/database/database"
@@ -21,6 +22,8 @@ import { ProjectTable } from "@opencode-ai/core/project/sql"
 import { App } from "@opencode-ai/core/app"
 import { Agent } from "@opencode-ai/core/agent"
 import { Location } from "@opencode-ai/core/location"
+import { Model } from "@opencode-ai/core/model"
+import { Provider } from "@opencode-ai/core/provider"
 import { AbsolutePath } from "@opencode-ai/core/schema"
 import { Money } from "@opencode-ai/schema/money"
 import { DateTime, Effect, Fiber, Layer, Schema, Stream } from "effect"
@@ -28,6 +31,7 @@ import { asc, eq } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 
 let requests: LLMRequest[] = []
+let streamOptions: StreamOptions[] = []
 const model = LanguageModel.make({
   id: "summary-model",
   provider: "test",
@@ -44,8 +48,9 @@ const cost = [
   },
 ]
 const client = Layer.mock(LLMClient.Service)({
-  stream: (request: LLMRequest) => {
+  stream: (request: LLMRequest, options?: StreamOptions) => {
     requests.push(request)
+    streamOptions.push(options ?? {})
     return Stream.make(
       LLMEvent.textDelta({ id: "summary", text: "manual summary" }),
       LLMEvent.stepFinish({
@@ -145,6 +150,8 @@ it.effect("auto compaction reserves a buffer below the prompt ceiling", () =>
     })
     const input = (tokens: number, limits: { context: number; input?: number; output: number }) => ({
       session,
+      ref: Model.Ref.make({ id: Model.ID.make("test-model"), providerID: Provider.ID.make("test-provider") }),
+      agent: Agent.defaultID,
       model: LanguageModel.make({
         id: "test-model",
         provider: "test-provider",
@@ -181,6 +188,7 @@ it.effect("auto compaction reserves a buffer below the prompt ceiling", () =>
 it.effect("manual compaction summarizes short context instead of no-op", () =>
   Effect.gen(function* () {
     requests = []
+    streamOptions = []
     const db = (yield* Database.Service).db
     const compaction = yield* SessionCompaction.Service
     const bus = yield* Bus.Service
@@ -235,6 +243,7 @@ it.effect("manual compaction summarizes short context instead of no-op", () =>
     expect(Array.from(yield* Fiber.join(delta)).map((event) => event.data.text)).toEqual(["manual summary"])
 
     expect(requests).toHaveLength(1)
+    expect(streamOptions[0]?.http).toBeFunction()
     expect(requests[0]?.http?.headers).toEqual({
       "x-session-affinity": sessionID,
       "X-Session-Id": sessionID,

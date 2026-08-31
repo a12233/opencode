@@ -91,11 +91,17 @@ describe("toSessionError", () => {
     })
   })
 
-  test("retries only rate limits, provider-internal failures, and transport failures", () => {
+  test("retries transient failures and recoverable duplicate document names", () => {
     const eligible = [
       llm(new RateLimitReason({ message: "rate" })),
       llm(new ProviderInternalReason({ message: "internal", status: 500 })),
       llm(new TransportReason({ message: "transport" })),
+      llm(
+        new InvalidRequestReason({
+          message: "Messages cannot contain duplicate document names",
+          classification: "duplicate-document-names",
+        }),
+      ),
     ]
     const ineligible = [
       llm(new AuthenticationReason({ message: "auth", kind: "invalid" })),
@@ -107,7 +113,7 @@ describe("toSessionError", () => {
       llm(new UnknownProviderReason({ message: "unknown" })),
     ]
 
-    expect(eligible.map(SessionRunnerRetry.isRetryable)).toEqual([true, true, true])
+    expect(eligible.map(SessionRunnerRetry.isRetryable)).toEqual([true, true, true, true])
     expect(ineligible.map(SessionRunnerRetry.isRetryable)).toEqual([false, false, false, false, false, false, false])
   })
 })

@@ -611,9 +611,9 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
-  it.effect("rejects unsupported media in tool-result content with a clear error", () =>
+  it.effect("lowers unsupported media in tool-result content to a placeholder", () =>
     Effect.gen(function* () {
-      const error = yield* compileRequest(
+      const prepared = yield* compileRequest(
         LLM.request({
           id: "req_tool_result_unsupported_media",
           model,
@@ -627,10 +627,13 @@ describe("OpenAI Responses route", () => {
             }),
           ],
         }),
-      ).pipe(Effect.flip)
+      )
 
-      expect(error.message).toContain("OpenAI Responses")
-      expect(error.message).toContain("audio/mpeg")
+      const output = prepared.body.input.find(
+        (item): item is Extract<(typeof prepared.body.input)[number], { type: "function_call_output" }> =>
+          "type" in item && item.type === "function_call_output",
+      )
+      expect(output?.output).toEqual([{ type: "input_text", text: "[Binary file: audio/mpeg]" }])
     }),
   )
 
@@ -1822,17 +1825,40 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
-  it.effect("rejects unsupported user media content", () =>
+  it.effect("lowers unsupported binary user media to a placeholder", () =>
     Effect.gen(function* () {
-      const error = yield* compileRequest(
+      const prepared = yield* compileRequest(
         LLM.request({
           id: "req_media",
           model,
-          messages: [Message.user({ type: "media", mediaType: "application/x-tar", data: "AAECAw==" })],
+          messages: [
+            Message.user({ type: "media", mediaType: "application/x-tar", data: "AAECAw==", filename: "backup.tar" }),
+          ],
         }),
-      ).pipe(Effect.flip)
+      )
 
-      expect(error.message).toContain("OpenAI Responses does not support media type application/x-tar")
+      expect(prepared.body.input).toContainEqual({
+        role: "user",
+        content: [{ type: "input_text", text: '[Binary file "backup.tar": application/x-tar]' }],
+      })
+    }),
+  )
+
+  it.effect("decodes unsupported text-like user media to text", () =>
+    Effect.gen(function* () {
+      const csv = "a,b\n1,2"
+      const prepared = yield* compileRequest(
+        LLM.request({
+          id: "req_media",
+          model,
+          messages: [Message.user({ type: "media", mediaType: "text/csv", data: Buffer.from(csv).toString("base64") })],
+        }),
+      )
+
+      expect(prepared.body.input).toContainEqual({
+        role: "user",
+        content: [{ type: "input_text", text: csv }],
+      })
     }),
   )
 

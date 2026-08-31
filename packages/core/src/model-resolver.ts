@@ -211,7 +211,7 @@ export const fromCatalogModel = (
     }
     return yield* Effect.try({
       try: () => {
-        const runtime = module.model(resolved.modelID ?? resolved.id, settings)
+        const runtime = module.model(mapping?.modelID ?? resolved.modelID ?? resolved.id, settings)
         return LanguageModel.update(runtime, {
           provider: resolved.providerID,
           compatibility: resolved.compatibility
