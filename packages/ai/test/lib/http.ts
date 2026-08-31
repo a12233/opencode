@@ -63,7 +63,7 @@ export const dynamicResponse = (handler: Handler) => runtimeLayer(handlerLayer(h
  * Layer that emits the supplied SSE chunks and then aborts mid-stream. Used to
  * exercise transport errors that surface during parsing.
  */
-export const truncatedStream = (chunks: ReadonlyArray<string>) =>
+export const truncatedStream = (chunks: ReadonlyArray<string>, headers: HeadersInit = SSE_HEADERS) =>
   dynamicResponse((input) =>
     Effect.sync(() => {
       const encoder = new TextEncoder()
@@ -73,7 +73,7 @@ export const truncatedStream = (chunks: ReadonlyArray<string>) =>
           controller.error(new Error("connection reset"))
         },
       })
-      return input.respond(stream, { headers: SSE_HEADERS })
+      return input.respond(stream, { headers })
     }),
   )
 

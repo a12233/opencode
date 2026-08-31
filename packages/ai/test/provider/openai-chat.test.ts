@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Effect, Schema, Stream } from "effect"
+import { Effect, Logger, Schema, Stream } from "effect"
 import { HttpClientRequest } from "effect/unstable/http"
 import {
   HttpOptions,
@@ -1156,12 +1156,31 @@ describe("OpenAI Chat route", () => {
 
   it.effect("surfaces transport errors that occur mid-stream", () =>
     Effect.gen(function* () {
-      const layer = truncatedStream([
-        `data: ${JSON.stringify(deltaChunk({ role: "assistant", content: "Hello" }))}\n\n`,
-      ])
-      const error = yield* LLMClient.generate(request).pipe(Effect.provide(layer), Effect.flip)
+      const logs: Array<Logger.Options<unknown>> = []
+      const layer = truncatedStream(
+        [`data: ${JSON.stringify(deltaChunk({ role: "assistant", content: "Hello" }))}\n\n`],
+        { "content-type": "text/event-stream", "x-amzn-requestid": "provider-request-1" },
+      )
+      const error = yield* LLMClient.generate(request).pipe(
+        Effect.provide(layer),
+        Effect.provide(Logger.layer([Logger.make((options) => logs.push(options))])),
+        Effect.flip,
+      )
 
       expect(error.message).toContain("Failed to read openai/openai-chat stream")
+      expect(logs).toHaveLength(1)
+      expect(logs[0]?.message).toEqual([
+        "provider response stream failed",
+        {
+          provider: "openai",
+          route: "openai-chat",
+          model: "gpt-4o-mini",
+          requestId: "provider-request-1",
+          kind: "DecodeError",
+          description: undefined,
+          cause: expect.objectContaining({ message: "connection reset" }),
+        },
+      ])
     }),
   )
 

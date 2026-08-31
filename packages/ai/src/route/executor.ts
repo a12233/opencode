@@ -16,6 +16,7 @@ import {
   TransportReason,
 } from "../schema"
 import { classifyProviderFailure } from "../provider-error"
+import { providerRequestId } from "./http-headers"
 
 export interface Interface {
   readonly execute: (
@@ -75,17 +76,6 @@ const redactUrl = (value: string) => {
 
 const normalizedHeaders = (headers: Headers.Headers) =>
   Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]))
-
-const requestId = (headers: Record<string, string>) => {
-  return (
-    headers["x-request-id"] ??
-    headers["request-id"] ??
-    headers["x-amzn-requestid"] ??
-    headers["x-amz-request-id"] ??
-    headers["x-goog-request-id"] ??
-    headers["cf-ray"]
-  )
-}
 
 const retryAfterMs = (headers: Record<string, string>) => {
   const millis = Number(headers["retry-after-ms"])
@@ -242,7 +232,7 @@ const statusError =
             response,
             redactedNames,
             body: details,
-            requestId: requestId(headers),
+            requestId: providerRequestId(headers),
             rateLimit,
           }),
         }),
