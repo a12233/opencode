@@ -541,10 +541,11 @@ describe("Bedrock Converse route", () => {
           {
             role: "user",
             content: [
-              // Filename round-trips when supplied.
-              { document: { format: "pdf", name: "report.pdf", source: { bytes: "UERGREFUQQ==" } } },
+              // Bedrock rejects names containing dots (HTTP 400), so the
+              // extension is stripped and disallowed characters sanitized.
+              { document: { format: "pdf", name: "report", source: { bytes: "UERGREFUQQ==" } } },
               // Falls back to a stable placeholder when filename is missing.
-              { document: { format: "csv", name: "document.csv", source: { bytes: "Q1NWREFUQQ==" } } },
+              { document: { format: "csv", name: "document-csv", source: { bytes: "Q1NWREFUQQ==" } } },
             ],
           },
         ],

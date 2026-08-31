@@ -66,7 +66,7 @@ Design post-crash continuation recovery as one explicit slice. It should model:
 - provider-attempt preparation versus provider-dispatch ambiguity
 - required post-tool continuation across process loss
 - explicit `retry` and `abandon` decisions for unknown outcomes
-- bounded automatic retry only where provider and tool idempotency make it safe
+- post-crash retry only where provider and tool idempotency make it safe; bounded in-process retries before observable output are already supported
 - retry budget, backoff, visible recovery status, startup discovery, and future
   clustered ownership fencing
 

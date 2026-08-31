@@ -1897,7 +1897,8 @@ describe("ProviderTransform.message - surrogate sanitization", () => {
     expect(result[2].content[0].text).toBe(expected("user text"))
     expect(result[3].content).toBe(expected("assistant string"))
     expect(result[4].content[0].text).toBe(expected("assistant text"))
-    expect(result[4].content[1].text).toBe(expected("assistant reasoning"))
+    // Reasoning text can be signed by providers, so transforms must preserve it exactly.
+    expect(result[4].content[1].text).toBe(text("assistant reasoning"))
     expect(result[4].content[3].output.value).toBe(expected("assistant tool text"))
     expect(result[4].content[4].output.value).toBe(expected("assistant tool error"))
     expect(result[4].content[5].output.value[0].text).toBe(expected("assistant tool content"))
@@ -2189,6 +2190,47 @@ describe("ProviderTransform.message - anthropic empty content filtering", () => 
     expect(result[0].content).toBe("Hello")
     expect(result[1].content).toHaveLength(1)
     expect(result[1].content[0]).toEqual({ type: "text", text: "Answer" })
+  })
+
+  test("reorders bedrock anthropic tool-call messages before sending", () => {
+    const bedrockModel = {
+      ...anthropicModel,
+      id: "amazon-bedrock/us.anthropic.claude-opus-4-6-v1",
+      providerID: "amazon-bedrock",
+      api: {
+        id: "us.anthropic.claude-opus-4-6-v1",
+        url: "https://bedrock-runtime.us-east-1.amazonaws.com",
+        npm: "@ai-sdk/amazon-bedrock",
+      },
+    }
+
+    const msgs = [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "tooluse_gR78zCIO3KtwSwXC44vE6q",
+            toolName: "bash",
+            input: {},
+          },
+          { type: "text", text: "MessageAbortedError: Aborted" },
+        ],
+      },
+    ] as any[]
+
+    const result = ProviderTransform.message(msgs, bedrockModel, {})
+
+    expect(result).toHaveLength(2)
+    expect(result[0].content).toEqual([{ type: "text", text: "MessageAbortedError: Aborted" }])
+    expect(result[1].content).toEqual([
+      {
+        type: "tool-call",
+        toolCallId: "tooluse_gR78zCIO3KtwSwXC44vE6q",
+        toolName: "bash",
+        input: {},
+      },
+    ])
   })
 
   test("does not filter for non-anthropic providers", () => {
@@ -4446,12 +4488,6 @@ describe("ProviderTransform.variants", () => {
         efforts: ["low", "medium", "high", "xhigh", "max"],
         expectedHigh: { thinking: { type: "adaptive", display: "summarized" }, effort: "high" },
       },
-      {
-        name: "fable 5",
-        apiIds: ["claude-fable-5"],
-        efforts: ["low", "medium", "high", "xhigh", "max"],
-        expectedHigh: { thinking: { type: "adaptive", display: "summarized" }, effort: "high" },
-      },
     ]) {
       for (const apiId of testCase.apiIds) {
         test(`${testCase.name} ${apiId} returns supported reasoning efforts`, () => {
@@ -5126,5 +5162,111 @@ describe("ProviderTransform.providerOptions - ai-gateway-provider", () => {
     // which @ai-sdk/openai-compatible never reads, silently dropping reasoningEffort.
     const result = ProviderTransform.providerOptions(createModel(), { reasoningEffort: "high" })
     expect(result).toEqual({ openaiCompatible: { reasoningEffort: "high" } })
+  })
+})
+
+describe("LLMRequestPrep.prepare - bedrock noop tool for tool-call replay", () => {
+  const sessionID = "test-session-bedrock-noop"
+
+  const createBedrockModel = () =>
+    ({
+      id: "us.anthropic.claude-sonnet-4-5-v2:0",
+      providerID: "amazon-bedrock",
+      api: {
+        id: "us.anthropic.claude-sonnet-4-5-v2:0",
+        url: "https://bedrock.us-east-1.amazonaws.com",
+        npm: "@ai-sdk/amazon-bedrock",
+      },
+      name: "Claude Sonnet",
+      capabilities: {
+        temperature: true,
+        reasoning: true,
+        attachment: true,
+        toolcall: true,
+        input: { text: true, audio: false, image: true, video: false, pdf: true },
+        output: { text: true, audio: false, image: false, video: false, pdf: false },
+        interleaved: false,
+      },
+      cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+      limit: { context: 200_000, output: 64_000 },
+      status: "active",
+      options: {},
+      headers: {},
+      release_date: "2026-01-01",
+    }) as any
+
+  const prepare = (model: any, messages: any[]) =>
+    Effect.runPromise(
+      LLMRequestPrep.prepare({
+        user: {
+          id: "msg_user-test",
+          sessionID,
+          role: "user",
+          time: { created: Date.now() },
+          agent: "test",
+          model: { providerID: model.providerID, modelID: model.id },
+        } as any,
+        sessionID,
+        model,
+        agent: {
+          name: "test",
+          mode: "primary",
+          options: {},
+          permission: [],
+        } as any,
+        system: [],
+        messages,
+        tools: {},
+        provider: { id: model.providerID, options: {} } as any,
+        auth: undefined,
+        plugin: {
+          trigger: (_name: string, _input: unknown, output: unknown) => Effect.succeed(output),
+          list: () => Effect.succeed([]),
+          init: () => Effect.void,
+        } as any,
+        flags: { outputTokenMax: 32_000, client: "test" } as any,
+        isWorkflow: false,
+      }),
+    )
+
+  const toolCallMessages = [
+    { role: "user", content: "run something" },
+    {
+      role: "assistant",
+      content: [
+        { type: "reasoning", text: "thinking", providerOptions: { bedrock: { signature: "sig" } } },
+        { type: "tool-call", toolCallId: "call-1", toolName: "bash", input: { cmd: "ls" } },
+      ],
+    },
+    {
+      role: "tool",
+      content: [{ type: "tool-result", toolCallId: "call-1", toolName: "bash", output: { type: "text", value: "ok" } }],
+    },
+    { role: "user", content: "summarize" },
+  ]
+
+  test("injects _noop tool when replaying tool calls with no active tools", async () => {
+    // Regression: the Bedrock SDK strips tool-call/tool-result blocks when no tools are
+    // configured, which reshapes assistant messages containing signed thinking blocks and
+    // makes Anthropic reject with "thinking blocks in the latest assistant message cannot
+    // be modified" (hit by compaction requests, which pass no tools).
+    const result = await prepare(createBedrockModel(), toolCallMessages)
+    expect(Object.keys(result.tools)).toEqual(["_noop"])
+  })
+
+  test("does not inject _noop when history has no tool calls", async () => {
+    const result = await prepare(createBedrockModel(), [{ role: "user", content: "hello" }])
+    expect(result.tools).toEqual({})
+  })
+
+  test("does not inject _noop for non-bedrock providers", async () => {
+    const model = {
+      ...createBedrockModel(),
+      id: "claude-sonnet-4-5",
+      providerID: "anthropic",
+      api: { id: "claude-sonnet-4-5", url: "https://api.anthropic.com", npm: "@ai-sdk/anthropic" },
+    }
+    const result = await prepare(model, toolCallMessages)
+    expect(result.tools).toEqual({})
   })
 })

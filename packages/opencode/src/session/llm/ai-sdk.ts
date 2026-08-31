@@ -262,7 +262,21 @@ export function toLLMEvents(
       })
 
     case "error":
+      console.warn("AI SDK error event", { error: errorMessage(event.error), raw: event.error })
       return Effect.fail(event.error)
+
+    case "raw":
+      return Effect.sync(() => {
+        state.copilotTotalNanoAiu = copilotTotalNanoAiu(event.rawValue) ?? state.copilotTotalNanoAiu
+        // Log raw SSE events that might contain error details from the API
+        if (event.rawValue && typeof event.rawValue === "object") {
+          const val = event.rawValue as Record<string, unknown>
+          if (val.type === "error" || val.status === "failed" || val.status === "incomplete") {
+            console.warn("raw SSE error event", { rawValue: JSON.stringify(val).slice(0, 500) })
+          }
+        }
+        return []
+      })
 
     case "abort":
     case "source":
@@ -270,12 +284,6 @@ export function toLLMEvents(
     case "tool-output-denied":
     case "tool-approval-request":
       return Effect.succeed([])
-
-    case "raw":
-      return Effect.sync(() => {
-        state.copilotTotalNanoAiu = copilotTotalNanoAiu(event.rawValue) ?? state.copilotTotalNanoAiu
-        return []
-      })
 
     default: {
       const _exhaustive: never = event

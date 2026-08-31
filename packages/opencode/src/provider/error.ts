@@ -20,15 +20,28 @@ export class ResponseStreamError extends Error {
   }
 }
 
+const INPUT_TOKEN_QUOTA_PATTERNS = [
+  /input[-_ ]?tpm.*\bInputTokens\b.*exceeded/i,
+  /\bInputTokens\b.*exceeded by/i,
+  /input tokens? per minute.*exceeded/i,
+]
+
 function isOpenAiErrorRetryable(e: APICallError) {
   const status = e.statusCode
   if (!status) return e.isRetryable
   // openai sometimes returns 404 for models that are actually available
-  return status === 404 || e.isRetryable
+  if (status === 404) return true
+  // 401 errors from STS/gateway credential expiry are transient — retry
+  if (status === 401) return true
+  return e.isRetryable
 }
 
 // Providers not reliably handled in this function:
 // - z.ai: can accept overflow silently (needs token-count/context-window checks)
+export function isInputTokenQuota(message: string) {
+  return INPUT_TOKEN_QUOTA_PATTERNS.some((p) => p.test(message))
+}
+
 function message(providerID: ProviderV2.ID, e: APICallError) {
   return iife(() => {
     const msg = e.message
@@ -106,6 +119,15 @@ export function parseStreamError(input: unknown): ParsedStreamError | undefined 
 
   const responseBody = JSON.stringify(body)
   if (body.type !== "error") return
+  const errorMessage = typeof body?.error?.message === "string" ? body.error.message : undefined
+  if (errorMessage && isInputTokenQuota(errorMessage)) {
+    return {
+      type: "api_error",
+      message: errorMessage,
+      isRetryable: true,
+      responseBody,
+    }
+  }
 
   switch (body?.error?.code) {
     case "context_length_exceeded":
@@ -165,6 +187,17 @@ export type ParsedAPICallError =
 export function parseAPICallError(input: { providerID: ProviderV2.ID; error: APICallError }): ParsedAPICallError {
   const m = message(input.providerID, input.error)
   const body = json(input.error.responseBody)
+  if (isInputTokenQuota(m)) {
+    return {
+      type: "api_error",
+      message: m,
+      statusCode: input.error.statusCode,
+      isRetryable: true,
+      responseHeaders: input.error.responseHeaders,
+      responseBody: input.error.responseBody,
+      metadata: { reason: "input_token_quota" },
+    }
+  }
   if (isContextOverflow(m) || input.error.statusCode === 413 || body?.error?.code === "context_length_exceeded") {
     return {
       type: "context_overflow",

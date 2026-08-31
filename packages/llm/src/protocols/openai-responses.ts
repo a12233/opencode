@@ -611,6 +611,14 @@ const NO_EVENTS: StepResult["1"] = []
 // `provider-error`. All three end the stream — kept in one set so `step` and
 // the protocol's `terminal` predicate stay in sync.
 const TERMINAL_TYPES = new Set(["response.completed", "response.incomplete", "response.failed"])
+const RETRYABLE_ERROR_CODES = new Set([
+  "api_error",
+  "internal_error",
+  "overloaded_error",
+  "server_error",
+  "server_is_overloaded",
+  "service_unavailable",
+])
 
 const onOutputTextDelta = (state: ParserState, event: OpenAIResponsesEvent): StepResult => {
   if (!event.delta) return [state, NO_EVENTS]
@@ -907,6 +915,7 @@ const providerError = (event: OpenAIResponsesEvent, fallback: string) => {
   return LLMEvent.providerError({
     message,
     classification: code === "context_length_exceeded" || isContextOverflow(message) ? "context-overflow" : undefined,
+    retryable: code && RETRYABLE_ERROR_CODES.has(code.toLowerCase()) ? true : undefined,
   })
 }
 

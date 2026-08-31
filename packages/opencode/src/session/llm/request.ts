@@ -157,11 +157,15 @@ export const prepare = Effect.fn("LLMRequestPrep.prepare")(function* (input: Pre
     for (const key of Object.keys(tools)) tools[key] = { ...tools[key], strict: false }
   }
   if (
-    input.model.providerID.includes("github-copilot") &&
+    (input.model.providerID.includes("github-copilot") || input.model.api.npm === "@ai-sdk/amazon-bedrock") &&
     Object.keys(tools).length === 0 &&
     hasToolCalls(input.messages)
   ) {
     // Copilot needs a tools field when replaying prior tool calls, even if no tools are currently enabled.
+    // Bedrock strips tool-call/tool-result blocks from the conversation when no tools are configured,
+    // which reshapes assistant messages containing signed thinking blocks and makes Anthropic reject
+    // the request with "thinking blocks in the latest assistant message cannot be modified"
+    // (e.g. compaction requests, which pass no tools).
     tools["_noop"] = aiTool({
       description: "Do not call this tool. It exists only for API compatibility and must never be invoked.",
       inputSchema: jsonSchema({

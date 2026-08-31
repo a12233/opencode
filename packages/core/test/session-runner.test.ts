@@ -56,6 +56,7 @@ import { ModelV2 } from "@opencode-ai/core/model"
 import { Location } from "@opencode-ai/core/location"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Layer, Schema, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { asc, eq } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 
@@ -3088,6 +3089,65 @@ describe("SessionRunnerLLM", () => {
       expect(yield* session.context(sessionID)).toMatchObject([
         { type: "user", text: "Fail before step" },
         { type: "assistant", finish: "error", error: { type: "unknown", message: "Provider unavailable" } },
+      ])
+    }),
+  )
+
+  it.effect("retries transient provider errors before assistant output", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Retry server error" }), resume: false })
+
+      requests.length = 0
+      responses = [
+        [LLMEvent.providerError({ message: "server_error: The server had an error", retryable: true })],
+        fragmentFixture("text", "text-after-retry", ["Recovered"]).completeEvents,
+      ]
+
+      const run = yield* session.resume(sessionID).pipe(Effect.forkChild)
+      while (requests.length < 1) yield* Effect.yieldNow
+      yield* TestClock.adjust("1999 millis")
+      expect(requests).toHaveLength(1)
+      yield* TestClock.adjust("1 millis")
+      yield* Fiber.join(run)
+
+      expect(requests).toHaveLength(2)
+      expect(yield* session.context(sessionID)).toMatchObject([
+        { type: "user", text: "Retry server error" },
+        { type: "assistant", finish: "stop", content: [{ type: "text", text: "Recovered" }] },
+      ])
+    }),
+  )
+
+  it.effect("does not retry transient provider errors after assistant output", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* SessionV2.Service
+      yield* session.prompt({ sessionID, prompt: Prompt.make({ text: "Do not replay partial output" }), resume: false })
+
+      requests.length = 0
+      responses = [
+        [
+          LLMEvent.textStart({ id: "partial-before-error" }),
+          LLMEvent.textDelta({ id: "partial-before-error", text: "Partial" }),
+          LLMEvent.textEnd({ id: "partial-before-error" }),
+          LLMEvent.providerError({ message: "server_error: The server had an error", retryable: true }),
+        ],
+        fragmentFixture("text", "text-must-not-run", ["Replayed"]).completeEvents,
+      ]
+
+      yield* session.resume(sessionID)
+
+      expect(requests).toHaveLength(1)
+      expect(yield* session.context(sessionID)).toMatchObject([
+        { type: "user", text: "Do not replay partial output" },
+        {
+          type: "assistant",
+          finish: "error",
+          content: [{ type: "text", text: "Partial" }],
+          error: { message: "server_error: The server had an error" },
+        },
       ])
     }),
   )

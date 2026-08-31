@@ -49,10 +49,22 @@ const DOCUMENT_FORMATS = {
   "text/markdown": "md",
 } as const satisfies Record<string, DocumentFormat>
 
+// Bedrock document names may only contain alphanumerics, whitespace, hyphens,
+// parentheses, and square brackets (no dots, so no file extensions), with no
+// consecutive whitespace. Anything else gets HTTP 400.
+const documentName = (name: string | undefined, format: DocumentFormat) => {
+  const sanitized = (name ?? "")
+    .replace(/\.[^.]+$/, "")
+    .replace(/[^A-Za-z0-9\s\-()[\]]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim()
+  return sanitized || `document-${format}`
+}
+
 const documentBlock = (part: MediaPart, format: DocumentFormat, bytes: string): DocumentBlock => ({
   document: {
     format,
-    name: part.filename ?? `document.${format}`,
+    name: documentName(part.filename, format),
     source: { bytes },
   },
 })

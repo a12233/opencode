@@ -116,7 +116,7 @@ function normalizeMessages(
           msg.content = sanitizeSurrogates(msg.content)
         } else {
           msg.content = msg.content.map((content) => {
-            if (content.type === "text" || content.type === "reasoning") {
+            if (content.type === "text") {
               content.text = sanitizeSurrogates(content.text)
             }
             if (content.type === "tool-result") {
@@ -431,6 +431,12 @@ export function message(msgs: ModelMessage[], model: Provider.Model, options: Re
   msgs = unsupportedParts(msgs, model)
   msgs = normalizeMessages(msgs, model, options)
   if (
+    model.api.npm === "@ai-sdk/amazon-bedrock" &&
+    (model.api.id.includes("anthropic") || model.api.id.includes("claude"))
+  ) {
+    msgs = reorderBedrockToolCalls(msgs)
+  }
+  if (
     (model.providerID === "anthropic" ||
       model.providerID === "google-vertex-anthropic" ||
       model.api.id.includes("anthropic") ||
@@ -476,6 +482,28 @@ export function message(msgs: ModelMessage[], model: Provider.Model, options: Re
   }
 
   return msgs
+}
+
+// Bedrock's Anthropic adapter requires tool_use blocks to be the trailing
+// content of an assistant message (the following message must carry the
+// tool_result). Interrupted sessions can persist assistant messages where text
+// (e.g. an abort notice) landed after a tool-call. Split such messages: the
+// non-tool content first, then the tool calls, so the tool_result pairing in
+// the next message stays adjacent.
+function reorderBedrockToolCalls(msgs: ModelMessage[]) {
+  return msgs.flatMap((msg) => {
+    if (msg.role !== "assistant" || !Array.isArray(msg.content)) return [msg]
+    const firstTool = msg.content.findIndex((part) => part.type === "tool-call")
+    if (firstTool === -1) return [msg]
+    const misordered = msg.content.some((part, index) => index > firstTool && part.type !== "tool-call")
+    if (!misordered) return [msg]
+    const tools = msg.content.filter((part) => part.type === "tool-call")
+    const rest = msg.content.filter((part) => part.type !== "tool-call")
+    return [
+      { ...msg, content: rest },
+      { ...msg, content: tools },
+    ]
+  })
 }
 
 export function temperature(model: Provider.Model) {
@@ -614,7 +642,7 @@ function anthropicSonnet5OrLater(apiId: string) {
 }
 
 function anthropicAdaptiveEfforts(apiId: string): string[] | null {
-  if (anthropicOpus47OrLater(apiId) || anthropicSonnet5OrLater(apiId) || apiId.includes("fable-5")) {
+  if (anthropicOpus47OrLater(apiId) || anthropicSonnet5OrLater(apiId)) {
     return ["low", "medium", "high", "xhigh", "max"]
   }
   if (
@@ -628,7 +656,7 @@ function anthropicAdaptiveEfforts(apiId: string): string[] | null {
 }
 
 function anthropicOmitsThinking(apiId: string) {
-  return anthropicOpus47OrLater(apiId) || anthropicSonnet5OrLater(apiId) || apiId.includes("fable-5")
+  return anthropicOpus47OrLater(apiId) || anthropicSonnet5OrLater(apiId)
 }
 
 function googleThinkingLevelEfforts(apiId: string) {

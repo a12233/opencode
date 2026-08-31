@@ -27,6 +27,8 @@ export const RETRY_INITIAL_DELAY = 2000
 export const RETRY_BACKOFF_FACTOR = 2
 export const RETRY_MAX_DELAY_NO_HEADERS = 30_000 // 30 seconds
 export const RETRY_MAX_DELAY = 2_147_483_647 // max 32-bit signed integer for setTimeout
+export const RETRY_MAX_AUTH_ATTEMPTS = 3
+export const RETRY_MAX_INPUT_TOKEN_QUOTA_ATTEMPTS = 6
 
 function cap(ms: number) {
   return Math.min(ms, RETRY_MAX_DELAY)
@@ -73,6 +75,8 @@ export function retryable(error: Err, provider: string) {
     // 5xx errors are transient server failures and should always be retried,
     // even when the provider SDK doesn't explicitly mark them as retryable.
     if (!error.data.isRetryable && !(status !== undefined && status >= 500)) return undefined
+    // Auth errors get a specific message
+    if (status === 401) return { message: "Credential expired, retrying..." }
     if (error.data.responseBody?.includes("FreeUsageLimitError")) {
       return {
         message: GO_UPSELL_MESSAGE,
@@ -173,17 +177,36 @@ function parseJSON(value: unknown) {
   })
 }
 
-export function policy(opts: {
+export function policy<R = never>(opts: {
   provider: string
   parse: (error: unknown) => Err
   set: (input: { attempt: number; message: string; action?: Retryable["action"]; next: number }) => Effect.Effect<void>
+  refreshAuth?: () => Effect.Effect<void, never, R>
 }) {
   return Schedule.fromStepWithMetadata(
     Effect.succeed((meta: Schedule.InputMetadata<unknown>) => {
       const error = opts.parse(meta.input)
       const retry = retryable(error, opts.provider)
       if (!retry) return Cause.done(meta.attempt)
+      // Cap retries for auth errors — credentials won't self-refresh without a hook
+      if (
+        SessionV1.APIError.isInstance(error) &&
+        error.data.statusCode === 401 &&
+        meta.attempt >= RETRY_MAX_AUTH_ATTEMPTS
+      ) {
+        return Cause.done(meta.attempt)
+      }
+      if (
+        SessionV1.APIError.isInstance(error) &&
+        error.data.metadata?.reason === "input_token_quota" &&
+        meta.attempt >= RETRY_MAX_INPUT_TOKEN_QUOTA_ATTEMPTS
+      ) {
+        return Cause.done(meta.attempt)
+      }
       return Effect.gen(function* () {
+        if (opts.refreshAuth && SessionV1.APIError.isInstance(error) && error.data.statusCode === 401) {
+          yield* opts.refreshAuth()
+        }
         const wait = delay(meta.attempt, SessionV1.APIError.isInstance(error) ? error : undefined)
         const now = yield* Clock.currentTimeMillis
         yield* opts.set({
