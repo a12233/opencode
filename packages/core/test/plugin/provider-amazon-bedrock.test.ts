@@ -79,6 +79,39 @@ function openAIUrl(language: unknown, path: string, modelId: string) {
 }
 
 describe("AmazonBedrockPlugin", () => {
+  it.effect("labels Fable inference profiles explicitly", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Catalog.Service
+      yield* catalog.transform((draft) => {
+        draft.provider.update(Provider.ID.amazonBedrock, (provider) => {
+          provider.package = Provider.aisdk("@ai-sdk/amazon-bedrock")
+        })
+        for (const [id, name] of [
+          ["anthropic.claude-fable-5", "Claude Fable 5"],
+          ["us.anthropic.claude-fable-5", "Claude Fable 5 (US)"],
+          ["global.anthropic.claude-fable-5", "Claude Fable 5 (Global)"],
+        ]) {
+          draft.model.update(Provider.ID.amazonBedrock, Model.ID.make(id), (model) => {
+            model.name = name
+          })
+        }
+      })
+      yield* addPlugin()
+
+      expect(
+        required(yield* catalog.model.get(Provider.ID.amazonBedrock, Model.ID.make("anthropic.claude-fable-5"))).name,
+      ).toBe("Claude Fable 5 (Regional Inference Profile)")
+      expect(
+        required(yield* catalog.model.get(Provider.ID.amazonBedrock, Model.ID.make("us.anthropic.claude-fable-5")))
+          .name,
+      ).toBe("Claude Fable 5 (US Inference Profile)")
+      expect(
+        required(yield* catalog.model.get(Provider.ID.amazonBedrock, Model.ID.make("global.anthropic.claude-fable-5")))
+          .name,
+      ).toBe("Claude Fable 5 (Global Inference Profile)")
+    }),
+  )
+
   it.effect("moves endpoint setting to baseURL", () =>
     Effect.gen(function* () {
       const catalog = yield* Catalog.Service

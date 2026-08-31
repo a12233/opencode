@@ -46,13 +46,13 @@ describe("ModelResolver", () => {
     Effect.gen(function* () {
       const resolved = yield* ModelResolver.fromCatalogModel(
         model(Provider.aisdk("@ai-sdk/amazon-bedrock"), {
-          modelID: "anthropic.claude-sonnet-4-6-v1",
+          modelID: "anthropic.claude-fable-5",
           settings: { region: "us-east-1" },
         }),
         Credential.Key.make({ type: "key", key: "secret" }),
       )
 
-      expect(String(resolved.id)).toBe("us.anthropic.claude-sonnet-4-6-v1")
+      expect(String(resolved.id)).toBe("us.anthropic.claude-fable-5")
     }),
   )
 

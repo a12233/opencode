@@ -42,4 +42,19 @@ export function resolveModelID(modelID: string, region: string | undefined) {
     : modelID
 }
 
+export function inferenceProfileName(modelID: string, name: string) {
+  if (modelID === "anthropic.claude-fable-5" && name === "Claude Fable 5")
+    return "Claude Fable 5 (Regional Inference Profile)"
+  if (modelID === "us.anthropic.claude-fable-5" && (name === "Claude Fable 5" || name === "Claude Fable 5 (US)"))
+    return "Claude Fable 5 (US Inference Profile)"
+  if (
+    modelID === "global.anthropic.claude-fable-5" &&
+    (name === "Claude Fable 5" || name === "Claude Fable 5 (Global)")
+  )
+    return "Claude Fable 5 (Global Inference Profile)"
+  if (modelID === "eu.anthropic.claude-fable-5" && (name === "Claude Fable 5" || name === "Claude Fable 5 (EU)"))
+    return "Claude Fable 5 (EU Inference Profile)"
+  return name
+}
+
 export * as Bedrock from "./bedrock"

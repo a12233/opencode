@@ -70,15 +70,15 @@ describe("AISDKNative", () => {
   })
 
   test("maps unprefixed Bedrock model IDs to regional inference profiles", () => {
-    expect(map("@ai-sdk/amazon-bedrock", { region: "us-east-1" }, "anthropic.claude-sonnet-4-6-v1")?.modelID).toBe(
-      "us.anthropic.claude-sonnet-4-6-v1",
+    expect(map("@ai-sdk/amazon-bedrock", { region: "us-east-1" }, "anthropic.claude-fable-5")?.modelID).toBe(
+      "us.anthropic.claude-fable-5",
     )
-    expect(map("@ai-sdk/amazon-bedrock", { region: "eu-west-1" }, "anthropic.claude-sonnet-4-6-v1")?.modelID).toBe(
-      "eu.anthropic.claude-sonnet-4-6-v1",
+    expect(map("@ai-sdk/amazon-bedrock", { region: "eu-west-1" }, "anthropic.claude-fable-5")?.modelID).toBe(
+      "eu.anthropic.claude-fable-5",
     )
-    expect(
-      map("@ai-sdk/amazon-bedrock", { region: "us-east-1" }, "global.anthropic.claude-sonnet-4-6-v1")?.modelID,
-    ).toBe(undefined)
+    expect(map("@ai-sdk/amazon-bedrock", { region: "us-east-1" }, "global.anthropic.claude-fable-5")?.modelID).toBe(
+      undefined,
+    )
   })
 
   test("maps Bedrock Mantle models to their supported native APIs", () => {

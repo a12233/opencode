@@ -23,6 +23,11 @@ export const AmazonBedrockPlugin = define({
       for (const item of evt.provider.list()) {
         if (!Provider.isAISDK(item.provider.package)) continue
         if (Provider.packageName(item.provider.package) !== "@ai-sdk/amazon-bedrock") continue
+        for (const model of item.models.values()) {
+          evt.model.update(item.provider.id, model.id, (draft) => {
+            draft.name = Bedrock.inferenceProfileName(model.modelID ?? model.id, model.name)
+          })
+        }
         evt.provider.update(item.provider.id, (provider) => {
           if (typeof provider.settings?.endpoint !== "string") return
           // The AI SDK expects a base URL, but users configure Bedrock private/VPC
