@@ -74,6 +74,7 @@ interface ProcessorContext extends Input {
   needsCompaction: boolean
   currentText: SessionV1.TextPart | undefined
   reasoningMap: Record<string, SessionV1.ReasoningPart>
+  producedContent: boolean
 }
 
 type StreamEvent = LLMEvent
@@ -114,6 +115,7 @@ const layer = Layer.effect(
         needsCompaction: false,
         currentText: undefined,
         reasoningMap: {},
+        producedContent: false,
       }
       let aborted = false
 
@@ -297,6 +299,7 @@ const layer = Layer.effect(
           case "reasoning-delta":
             // Match dev: silently drop orphan deltas (no preceding reasoning-start).
             if (!(value.id in ctx.reasoningMap)) return
+            if (value.text.length > 0) ctx.producedContent = true
             ctx.reasoningMap[value.id].text += value.text
             if (value.providerMetadata) ctx.reasoningMap[value.id].metadata = value.providerMetadata
             yield* session.updatePartDelta({
@@ -335,6 +338,7 @@ const layer = Layer.effect(
             if (ctx.assistantMessage.summary) {
               throw new Error(`Tool call not allowed while generating summary: ${value.name}`)
             }
+            ctx.producedContent = true
             yield* ensureToolCall(value)
             const input = isRecord(value.input) ? value.input : { value: value.input }
             yield* updateToolCall(value.id, (match) => ({
@@ -494,6 +498,10 @@ const layer = Layer.effect(
           }
 
           case "text-start":
+            // Any text block — even one that ends up empty — counts as a produced
+            // response for empty-response detection; the Bedrock Mantle failure mode
+            // emits no content blocks at all.
+            ctx.producedContent = true
             ctx.currentText = {
               id: PartID.ascending(),
               messageID: ctx.assistantMessage.id,
@@ -508,6 +516,7 @@ const layer = Layer.effect(
 
           case "text-delta":
             if (!ctx.currentText) return
+            if (value.text.length > 0) ctx.producedContent = true
             ctx.currentText.text += value.text
             if (value.providerMetadata) ctx.currentText.metadata = value.providerMetadata
             yield* session.updatePartDelta({
@@ -672,6 +681,50 @@ const layer = Layer.effect(
               Stream.takeUntil(() => ctx.needsCompaction),
               Stream.runDrain,
             )
+            // Detect empty responses: model said "stop" but produced no content at all.
+            // This is a known failure mode of GPT 5.5 via Bedrock Mantle, where the
+            // model accepts a large context but returns nothing — e.g. when KV cache
+            // times out after switching models mid-session.
+            // Scoped to Bedrock: other providers may legitimately return empty
+            // responses (and test doubles omit usage), which upstream treats as a
+            // clean stop. Requires 0 output tokens AND no produced parts.
+            // Treat as a retryable API error so the retry policy can handle it.
+            if (
+              !ctx.needsCompaction &&
+              !aborted &&
+              input.model.api.npm === "@ai-sdk/amazon-bedrock" &&
+              ctx.assistantMessage.finish === "stop" &&
+              ctx.assistantMessage.tokens.output === 0 &&
+              !ctx.producedContent &&
+              !ctx.assistantMessage.error
+            ) {
+              yield* Effect.fail(
+                new SessionV1.APIError({
+                  message: "Model returned empty response (0 output tokens, no content)",
+                  statusCode: 902,
+                  isRetryable: true,
+                }),
+              )
+            }
+            // Detect stream-level errors: AI SDK reported finish reason "error" via
+            // step-finish without throwing an exception. This happens when the API
+            // returns an error condition through the streaming protocol (e.g. context
+            // overflow, server-side timeout) rather than as an HTTP error status.
+            // Treat as retryable so the retry policy (with auth refresh) can handle it.
+            if (
+              !ctx.needsCompaction &&
+              !aborted &&
+              ctx.assistantMessage.finish === "error" &&
+              !ctx.assistantMessage.error
+            ) {
+              yield* Effect.fail(
+                new SessionV1.APIError({
+                  message: "Model stream ended with error (finish reason: error)",
+                  statusCode: 901,
+                  isRetryable: true,
+                }),
+              )
+            }
           }).pipe(
             Effect.onInterrupt(() =>
               Effect.gen(function* () {

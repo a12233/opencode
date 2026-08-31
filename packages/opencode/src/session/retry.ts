@@ -28,10 +28,25 @@ export const RETRY_BACKOFF_FACTOR = 2
 export const RETRY_MAX_DELAY_NO_HEADERS = 30_000 // 30 seconds
 export const RETRY_MAX_DELAY = 2_147_483_647 // max 32-bit signed integer for setTimeout
 export const RETRY_MAX_AUTH_ATTEMPTS = 3
+export const RETRY_MAX_EMPTY_RESPONSE_ATTEMPTS = 3
 export const RETRY_MAX_INPUT_TOKEN_QUOTA_ATTEMPTS = 6
+// Stream errors (statusCode 901) are transient Mantle rejections — use more
+// retries with longer backoff to give the service time to recover.
+export const RETRY_MAX_STREAM_ERROR_ATTEMPTS = 6
+export const RETRY_STREAM_ERROR_INITIAL_DELAY = 5000
+export const RETRY_STREAM_ERROR_MAX_DELAY = 60_000
+
+// Synthetic status codes for non-HTTP errors (used to differentiate retry behavior)
+export const STATUS_STREAM_ERROR = 901 // finish reason: "error" with no tokens
+export const STATUS_EMPTY_RESPONSE = 902 // finish: "stop" with 0 output tokens
 
 function cap(ms: number) {
   return Math.min(ms, RETRY_MAX_DELAY)
+}
+
+function jitter(ms: number) {
+  // Add ±20% random jitter to prevent retry storms
+  return Math.round(ms * (0.8 + Math.random() * 0.4))
 }
 
 export function delay(attempt: number, error?: SessionV1.APIError) {
@@ -61,6 +76,12 @@ export function delay(attempt: number, error?: SessionV1.APIError) {
       }
 
       return cap(RETRY_INITIAL_DELAY * Math.pow(RETRY_BACKOFF_FACTOR, attempt - 1))
+    }
+
+    // Stream errors: longer backoff with jitter, capped at 60s
+    if (error.data.statusCode === STATUS_STREAM_ERROR) {
+      const base = RETRY_STREAM_ERROR_INITIAL_DELAY * Math.pow(RETRY_BACKOFF_FACTOR, attempt - 1)
+      return cap(jitter(Math.min(base, RETRY_STREAM_ERROR_MAX_DELAY)))
     }
   }
 
@@ -203,7 +224,26 @@ export function policy<R = never>(opts: {
       ) {
         return Cause.done(meta.attempt)
       }
+      // Cap retries for stream errors (statusCode 901) — transient Mantle rejections,
+      // allow more attempts with longer backoff
+      if (
+        SessionV1.APIError.isInstance(error) &&
+        error.data.statusCode === STATUS_STREAM_ERROR &&
+        meta.attempt >= RETRY_MAX_STREAM_ERROR_ATTEMPTS
+      ) {
+        return Cause.done(meta.attempt)
+      }
+      // Cap retries for empty responses (statusCode 902) — model processes but returns nothing
+      if (
+        SessionV1.APIError.isInstance(error) &&
+        error.data.statusCode === STATUS_EMPTY_RESPONSE &&
+        meta.attempt >= RETRY_MAX_EMPTY_RESPONSE_ATTEMPTS
+      ) {
+        return Cause.done(meta.attempt)
+      }
       return Effect.gen(function* () {
+        // Only run auth refresh on actual auth errors (401) — stream errors and empty
+        // responses are not auth issues, running the refresh script wastes 30s per retry
         if (opts.refreshAuth && SessionV1.APIError.isInstance(error) && error.data.statusCode === 401) {
           yield* opts.refreshAuth()
         }

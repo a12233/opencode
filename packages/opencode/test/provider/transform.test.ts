@@ -4488,6 +4488,12 @@ describe("ProviderTransform.variants", () => {
         efforts: ["low", "medium", "high", "xhigh", "max"],
         expectedHigh: { thinking: { type: "adaptive", display: "summarized" }, effort: "high" },
       },
+      {
+        name: "fable 5",
+        apiIds: ["claude-fable-5"],
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+        expectedHigh: { thinking: { type: "adaptive", display: "summarized" }, effort: "high" },
+      },
     ]) {
       for (const apiId of testCase.apiIds) {
         test(`${testCase.name} ${apiId} returns supported reasoning efforts`, () => {
@@ -5170,14 +5176,14 @@ describe("LLMRequestPrep.prepare - bedrock noop tool for tool-call replay", () =
 
   const createBedrockModel = () =>
     ({
-      id: "us.anthropic.claude-sonnet-4-5-v2:0",
+      id: "us.anthropic.claude-fable-5",
       providerID: "amazon-bedrock",
       api: {
-        id: "us.anthropic.claude-sonnet-4-5-v2:0",
+        id: "us.anthropic.claude-fable-5",
         url: "https://bedrock.us-east-1.amazonaws.com",
         npm: "@ai-sdk/amazon-bedrock",
       },
-      name: "Claude Sonnet",
+      name: "Claude Fable",
       capabilities: {
         temperature: true,
         reasoning: true,
@@ -5262,9 +5268,9 @@ describe("LLMRequestPrep.prepare - bedrock noop tool for tool-call replay", () =
   test("does not inject _noop for non-bedrock providers", async () => {
     const model = {
       ...createBedrockModel(),
-      id: "claude-sonnet-4-5",
+      id: "claude-fable-5",
       providerID: "anthropic",
-      api: { id: "claude-sonnet-4-5", url: "https://api.anthropic.com", npm: "@ai-sdk/anthropic" },
+      api: { id: "claude-fable-5", url: "https://api.anthropic.com", npm: "@ai-sdk/anthropic" },
     }
     const result = await prepare(model, toolCallMessages)
     expect(result.tools).toEqual({})

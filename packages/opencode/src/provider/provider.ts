@@ -33,6 +33,8 @@ import { RuntimeFlags } from "@/effect/runtime-flags"
 import { ProviderError } from "./error"
 
 const OPENAI_HEADER_TIMEOUT_DEFAULT = 10_000
+const BEDROCK_MANTLE_HEADER_TIMEOUT_DEFAULT = 120_000
+const BEDROCK_MANTLE_CHUNK_TIMEOUT_DEFAULT = 60_000
 
 function wrapSSE(res: Response, ms: number, ctl: AbortController) {
   if (typeof ms !== "number" || ms <= 0) return res
@@ -96,6 +98,21 @@ function googleVertexAnthropicBaseURL(project: string | undefined, location: str
   if (location !== "eu" && location !== "us") return
   // Continental multi-regions require Regional Endpoint Platform domains.
   return `https://aiplatform.${location}.rep.googleapis.com/v1/projects/${project}/locations/${location}/publishers/anthropic/models`
+}
+
+function bedrockInferenceProfileName(modelID: string, name: string) {
+  if (modelID === "anthropic.claude-fable-5" && name === "Claude Fable 5")
+    return "Claude Fable 5 (Regional Inference Profile)"
+  if (modelID === "us.anthropic.claude-fable-5" && (name === "Claude Fable 5" || name === "Claude Fable 5 (US)"))
+    return "Claude Fable 5 (US Inference Profile)"
+  if (
+    modelID === "global.anthropic.claude-fable-5" &&
+    (name === "Claude Fable 5" || name === "Claude Fable 5 (Global)")
+  )
+    return "Claude Fable 5 (Global Inference Profile)"
+  if (modelID === "eu.anthropic.claude-fable-5" && (name === "Claude Fable 5" || name === "Claude Fable 5 (EU)"))
+    return "Claude Fable 5 (EU Inference Profile)"
+  return name
 }
 
 type BundledSDK = {
@@ -1613,6 +1630,8 @@ const layer = Layer.effect(
 
           for (const [modelID, model] of Object.entries(provider.models)) {
             model.api.id = model.api.id ?? model.id ?? modelID
+            if (providerID === ProviderV2.ID.amazonBedrock)
+              model.name = bedrockInferenceProfileName(model.api.id, model.name)
             if (
               // These chat aliases are invalid for the special handling in the
               // built-in providers below, but custom providers may support them.
@@ -1668,6 +1687,11 @@ const layer = Layer.effect(
       try {
         const provider = s.providers[model.providerID]
         const options = { ...provider.options }
+
+        if (model.api.npm === "@ai-sdk/amazon-bedrock/mantle") {
+          options["headerTimeout"] ??= BEDROCK_MANTLE_HEADER_TIMEOUT_DEFAULT
+          options["chunkTimeout"] ??= BEDROCK_MANTLE_CHUNK_TIMEOUT_DEFAULT
+        }
 
         if (
           model.providerID === "google-vertex" &&
